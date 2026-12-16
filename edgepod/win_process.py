@@ -7,10 +7,13 @@ from ctypes import wintypes
 from dataclasses import dataclass, field
 import os
 import subprocess
+import threading
+import time
 from typing import Iterable
 
 from .edge_args import build_edge_args
 from .models import Profile, normalize_path_key
+from .storage import resolve_asset_path
 
 
 # Win32 常量
@@ -23,6 +26,13 @@ STATUS_BUFFER_TOO_SMALL = 0xC0000023
 
 GW_OWNER = 4
 WM_CLOSE = 0x0010
+WM_SETICON = 0x0080
+ICON_SMALL = 0
+ICON_BIG = 1
+IMAGE_ICON = 1
+LR_LOADFROMFILE = 0x0010
+SMTO_ABORTIFHUNG = 0x0002
+VT_LPWSTR = 31
 
 FO_DELETE = 0x0003
 FOF_SILENT = 0x0004
@@ -69,6 +79,192 @@ class SHFILEOPSTRUCTW(ctypes.Structure):
         ("hNameMappings", wintypes.LPVOID),
         ("lpszProgressTitle", wintypes.LPCWSTR),
     ]
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
+
+
+class _PROPVARIANT(ctypes.Structure):
+    _fields_ = [
+        ("vt", wintypes.WORD),
+        ("wReserved1", wintypes.WORD),
+        ("wReserved2", wintypes.WORD),
+        ("wReserved3", wintypes.WORD),
+        ("pwszVal", wintypes.LPWSTR),
+        ("pad", ctypes.c_void_p),
+    ]
+
+
+_IID_IPROPERTYSTORE = _GUID(
+    0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99)
+)
+_FMTID_APPUSERMODEL = _GUID(
+    0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3)
+)
+_PKEY_APPUSERMODEL_ID = _PROPERTYKEY(_FMTID_APPUSERMODEL, 5)
+_PKEY_APPUSERMODEL_RELAUNCH_ICON = _PROPERTYKEY(_FMTID_APPUSERMODEL, 3)
+_PKEY_APPUSERMODEL_RELAUNCH_DISPLAY_NAME = _PROPERTYKEY(_FMTID_APPUSERMODEL, 4)
+
+_icon_cache_lock = threading.Lock()
+_hicon_cache: dict[tuple[str, int], int] = {}
+_branded_hwnds: set[tuple[int, str]] = set()
+
+
+def _load_cached_hicon(ico_path: str, size: int) -> int:
+    key = (os.path.normcase(ico_path), size)
+    with _icon_cache_lock:
+        existing = _hicon_cache.get(key)
+        if existing:
+            return existing
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE,
+            wintypes.LPCWSTR,
+            wintypes.UINT,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        handle = user32.LoadImageW(None, ico_path, IMAGE_ICON, size, size, LR_LOADFROMFILE)
+        val = int(handle or 0)
+        if val:
+            _hicon_cache[key] = val
+        return val
+
+
+def apply_pod_window_branding(
+    hwnds: Iterable[int],
+    *,
+    profile_id: str,
+    profile_name: str,
+    icon_path: str | None = None,
+) -> int:
+    """为 EdgePod 启动的隔离浏览器窗口替换图标并分配独立任务栏分组（区别于本地原生 Edge）。"""
+    if os.name != "nt":  # pragma: no cover
+        return 0
+    ico = icon_path or resolve_asset_path("pod_edge.ico") or resolve_asset_path("app.ico")
+    if not ico or not os.path.isfile(ico):
+        return 0
+
+    hicon_big = _load_cached_hicon(ico, 32)
+    hicon_small = _load_cached_hicon(ico, 16)
+    if not hicon_big and not hicon_small:
+        return 0
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    user32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+    shell32.SHGetPropertyStoreForWindow.argtypes = [
+        wintypes.HWND,
+        ctypes.POINTER(_GUID),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    shell32.SHGetPropertyStoreForWindow.restype = wintypes.LONG
+
+    ole32.CoInitialize(None)
+    applied = 0
+    app_id = f"EdgePod.Browser.{profile_id[:12]}"
+    relaunch_icon = f"{ico},0"
+    relaunch_name = f"EdgePod - {profile_name}"
+
+    for hwnd in hwnds:
+        cache_key = (int(hwnd), profile_id)
+        with _icon_cache_lock:
+            if cache_key in _branded_hwnds:
+                continue
+        try:
+            res_out = ctypes.c_size_t(0)
+            if hicon_big:
+                user32.SendMessageTimeoutW(
+                    hwnd, WM_SETICON, ICON_BIG, hicon_big, SMTO_ABORTIFHUNG, 500, ctypes.byref(res_out)
+                )
+            if hicon_small:
+                user32.SendMessageTimeoutW(
+                    hwnd, WM_SETICON, ICON_SMALL, hicon_small, SMTO_ABORTIFHUNG, 500, ctypes.byref(res_out)
+                )
+
+            store_ptr = ctypes.c_void_p()
+            hr = shell32.SHGetPropertyStoreForWindow(
+                hwnd, ctypes.byref(_IID_IPROPERTYSTORE), ctypes.byref(store_ptr)
+            )
+            if hr == 0 and store_ptr.value:
+                vtbl = ctypes.cast(store_ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                set_value = ctypes.WINFUNCTYPE(
+                    wintypes.LONG,
+                    ctypes.c_void_p,
+                    ctypes.POINTER(_PROPERTYKEY),
+                    ctypes.POINTER(_PROPVARIANT),
+                )(vtbl[6])
+                commit = ctypes.WINFUNCTYPE(wintypes.LONG, ctypes.c_void_p)(vtbl[7])
+                release = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)(vtbl[2])
+                try:
+                    pv_id = _PROPVARIANT(vt=VT_LPWSTR, pwszVal=app_id)
+                    pv_ico = _PROPVARIANT(vt=VT_LPWSTR, pwszVal=relaunch_icon)
+                    pv_name = _PROPVARIANT(vt=VT_LPWSTR, pwszVal=relaunch_name)
+                    set_value(store_ptr, ctypes.byref(_PKEY_APPUSERMODEL_ID), ctypes.byref(pv_id))
+                    set_value(store_ptr, ctypes.byref(_PKEY_APPUSERMODEL_RELAUNCH_ICON), ctypes.byref(pv_ico))
+                    set_value(
+                        store_ptr,
+                        ctypes.byref(_PKEY_APPUSERMODEL_RELAUNCH_DISPLAY_NAME),
+                        ctypes.byref(pv_name),
+                    )
+                    commit(store_ptr)
+                finally:
+                    release(store_ptr)
+
+            with _icon_cache_lock:
+                _branded_hwnds.add(cache_key)
+            applied += 1
+        except Exception:
+            continue
+
+    return applied
+
+
+def _schedule_branding_after_launch(profile: Profile) -> None:
+    """在后台短暂等待隔离 Edge 主窗口创建完成并自动应用 Pod 独立图标与任务栏分组。"""
+    if os.name != "nt" or profile.app_mode:
+        return
+
+    def _worker() -> None:
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            st = get_single_profile_status(profile.data_dir)
+            if st.running and st.browser_pids:
+                wins = _find_top_level_windows_by_pids(set(st.browser_pids), visible_only=True)
+                hwnds = [h for lst in wins.values() for h in lst]
+                if hwnds:
+                    apply_pod_window_branding(
+                        hwnds,
+                        profile_id=profile.id,
+                        profile_name=profile.name,
+                    )
+                    return
+            time.sleep(0.3)
+
+    threading.Thread(target=_worker, daemon=True).start()
 
 
 @dataclass
@@ -355,16 +551,28 @@ def query_profiles_runtime_status(
                     candidate_pids.add(proc.pid)
 
     windows_by_pid = _find_top_level_windows_by_pids(candidate_pids, visible_only=True)
+    active_hwnds: set[int] = {h for lst in windows_by_pid.values() for h in lst}
+    with _icon_cache_lock:
+        if _branded_hwnds:
+            _branded_hwnds.intersection_update({k for k in _branded_hwnds if k[0] in active_hwnds})
 
+    prof_by_id = {p.id: p for p in profile_list}
     for prof_id, matched in matched_by_id.items():
         browser_pids = [p.pid for p in matched if p.is_browser_main]
         all_pids = [p.pid for p in matched]
-        win_count = sum(len(windows_by_pid.get(pid, [])) for pid in browser_pids)
+        prof_hwnds = [h for pid in browser_pids for h in windows_by_pid.get(pid, [])]
+        prof_obj = prof_by_id.get(prof_id)
+        if prof_obj is not None and not prof_obj.app_mode and prof_hwnds:
+            apply_pod_window_branding(
+                prof_hwnds,
+                profile_id=prof_obj.id,
+                profile_name=prof_obj.name,
+            )
         statuses[prof_id] = ProfileRuntimeStatus(
             running=True,
             browser_pids=browser_pids,
             all_pids=all_pids,
-            window_count=win_count,
+            window_count=len(prof_hwnds),
         )
 
     return statuses
@@ -449,6 +657,12 @@ def launch_edge_profile(
         [edge_exe, *args],
         close_fds=True,
     )
+    if override_url is None and not force_normal_window:
+        _schedule_branding_after_launch(profile)
+    elif not profile.app_mode or force_normal_window:
+        _schedule_branding_after_launch(
+            Profile(id=profile.id, name=profile.name, data_dir=profile.data_dir, app_mode=False)
+        )
     return int(proc.pid)
 
 

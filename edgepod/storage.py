@@ -38,6 +38,19 @@ def bundle_resource_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def resolve_asset_path(filename: str) -> str | None:
+    """查找随程序打包的静态图标/资源文件（优先便携目录下的 assets/）。"""
+    candidates = [
+        app_base_dir() / "assets" / filename,
+        bundle_resource_dir().parent / "assets" / filename,
+        Path(__file__).resolve().parent.parent / "assets" / filename,
+    ]
+    for path in candidates:
+        if path.is_file():
+            return os.path.normpath(str(path))
+    return None
+
+
 def default_config_path() -> Path:
     """获取默认配置文件路径（便携模式：位于程序目录下 data/profiles.json）。"""
     override = os.environ.get(ENV_CONFIG_PATH, "").strip()

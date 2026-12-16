@@ -6,6 +6,7 @@ import os
 import unittest
 
 from edgepod.edge_args import (
+    CLEAN_PROFILE_FLAGS,
     build_command_preview,
     build_edge_args,
     normalize_url,
@@ -49,7 +50,11 @@ class TestEdgeArgs(unittest.TestCase):
         )
         self.assertEqual(
             build_edge_args(p_normal),
-            [f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\normal')}", "https://chatgpt.com"],
+            [
+                f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\normal')}",
+                *CLEAN_PROFILE_FLAGS,
+                "https://chatgpt.com",
+            ],
         )
 
         p_app = Profile(
@@ -58,26 +63,30 @@ class TestEdgeArgs(unittest.TestCase):
             startup_url="https://chatgpt.com",
             app_mode=True,
             proxy="http://127.0.0.1:7890",
+            disable_extensions=True,
         )
         self.assertEqual(
             build_edge_args(p_app),
             [
                 f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\app mode')}",
+                *CLEAN_PROFILE_FLAGS,
+                "--disable-extensions",
                 "--proxy-server=http://127.0.0.1:7890",
                 "--app=https://chatgpt.com",
             ],
         )
 
-        p_empty = Profile(
-            name="无网址无代理",
-            data_dir=r"D:\Edge-Profiles\empty",
+        p_sync = Profile(
+            name="允许微软联动",
+            data_dir=r"D:\Edge-Profiles\sync",
             startup_url="",
             app_mode=False,
             proxy="",
+            allow_ms_sync=True,
         )
         self.assertEqual(
-            build_edge_args(p_empty),
-            [f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\empty')}"],
+            build_edge_args(p_sync),
+            [f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\sync')}"],
         )
 
     def test_build_command_preview_quotes_spaces(self) -> None:

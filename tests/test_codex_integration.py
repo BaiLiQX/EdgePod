@@ -17,7 +17,7 @@ from edgepod.codex_integration import (
     parse_device_auth_output,
     strip_ansi,
 )
-from edgepod.edge_args import build_edge_args
+from edgepod.edge_args import CLEAN_PROFILE_FLAGS, build_edge_args
 from edgepod.models import Profile
 
 
@@ -64,6 +64,7 @@ class TestCodexIntegration(unittest.TestCase):
             args,
             [
                 f"--user-data-dir={os.path.normpath(r'D:\Edge-Profiles\chatgpt-plus')}",
+                *CLEAN_PROFILE_FLAGS,
                 "--proxy-server=http://127.0.0.1:7890",
                 "https://auth.openai.com/codex/device",
             ],

@@ -16,8 +16,12 @@ Windows 11 轻量 **Microsoft Edge 多配置隔离启动器**（绿色便携版�
 
 ## 核心功能
 
-- **多配置隔离管理**：图形界面增删改、复制配置（名称、备注、独立数据目录、默认启动网址、是否启用 `--app` 应用模式），新建配置默认统一收纳在 `D:\Edge-Profiles\<独立子目录>` 下。
+- **多配置隔离管理 & 默认纯净基础配置**：图形界面增删改、复制配置（名称、备注、独立数据目录、默认启动网址、是否启用 `--app` 应用模式），新建配置默认统一收纳在 `D:\Edge-Profiles\<独立子目录>` 下；默认采用**纯净基础模式**（自动附带 `--no-first-run`、`--no-default-browser-check`、`--disable-sync`、`--disable-features=msImplicitSignIn,msEdgeAccountConsistency`，不弹欢迎/导入历史向导、不自动联动微软账号同步），如需登录微软账号同步书签/扩展或彻底禁用扩展（`--disable-extensions`），可在新建/编辑配置时按需勾选。
 - **现代 Windows 11 界面**：支持浅色 / 深色 / 跟随系统主题、卡片视图与列表视图切换、搜索与状态筛选（全部 / 运行中 / 应用模式 / 已配代理）、常用 AI 站点网址快捷填入与实时启动命令预览。
+- **独立 Pod 浏览器图标 & 任务栏分组**：EdgePod 启动的常规隔离 Edge 窗口与生成的桌面 `.lnk` 快捷方式默认使用专属紫罗兰色 **Pod 图标**（`assets/pod_edge.ico`）并通过 Win32 `WM_SETICON` + `AppUserModelID` 在 Windows 11 任务栏与本机原生 Edge 分开显示，一眼区分原生浏览器与隔离舱窗口（不修改任何 Edge 内部文件）。
+- **订阅到期时间自动识别与手动覆盖**：
+  - 允许以只读方式本地解码 `~/.codex/auth.json` 中的 `id_token` JWT 声明（仅提取 `chatgpt_subscription_active_until`，0 网络请求、不保存任何令牌），自动填充当前生效配置的订阅到期日并在主台与卡片展示剩余天数预警（≤7 天黄色、≤2 天/已过期红色）；
+  - 新建/编辑配置时也支持手动选择日期覆盖（手动设置后不会被自动刷新冲掉，亦可一键清空恢复自动识别）。
 - **一键快捷操作**：一键启动对应 Edge（支持双击卡片快速启动）、打开数据目录、生成 Windows 桌面 `.lnk` 快捷方式（兼容 OneDrive 桌面重定向）、复制完整启动命令。
 - **可选代理参数**：每个配置预留独立代理字段，留空不生效；填写如 `http://127.0.0.1:7890`、`socks5://127.0.0.1:1080` 时自动转为 `--proxy-server=...`，填写以 `--` 开头的完整参数时直接透传。
 - **运行状态监控与优雅关闭**：基于 Win32 `NtQueryInformationProcess` 精确匹配每个 `--user-data-dir` 的运行状态与窗口数；关闭时仅向对应 Edge 顶层窗口发送标准 `WM_CLOSE` 消息让浏览器正常保存数据退出，**绝不强杀进程**。
@@ -68,7 +72,7 @@ uv run --group build python scripts/build_portable.py
 
 构建产物输出至 `dist/`：
 - `dist/EdgePod/` — 绿色便携文件夹
-- `dist/EdgePod-v1.2.1-win64-portable.zip` — Release 分发压缩包
+- `dist/EdgePod-v1.2.2-win64-portable.zip` — Release 分发压缩包
 - `dist/SHA256SUMS.txt` — 压缩包 SHA-256 校验值
 
 > 如需无依赖的经典 `tkinter` 界面，可运行 `python main.py --tk`。
@@ -80,7 +84,9 @@ EdgePod/
 ├── launcher_entry.py          # PyInstaller 独立 exe 入口
 ├── main.py / app.pyw          # 源码启动入口
 ├── pyproject.toml             # 项目与依赖配置（uv）
-├── assets/app.ico             # 多分辨率应用图标
+├── assets/
+│   ├── app.ico                # EdgePod 主程序多分辨率图标
+│   └── pod_edge.ico           # 隔离 Edge 窗口与快捷方式专属图标
 ├── scripts/
 │   ├── make_icon.py           # 生成 assets/app.ico
 │   └── build_portable.py      # 一键打包绿色版与 Release 压缩包

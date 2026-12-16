@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,7 +12,9 @@ from unittest import mock
 from edgepod.codex_integration import find_codex_cli
 from edgepod.codex_quota import (
     CodexActiveQuotaResult,
+    decode_subscription_expiry_from_jwt,
     query_codex_active_status,
+    read_codex_subscription_expiry,
 )
 from edgepod.models import QuotaSnapshot, QuotaWindow
 from edgepod.storage import ConfigStore
@@ -167,6 +171,81 @@ class TestCodexQuota(unittest.TestCase):
                 self.assertEqual(res2["matched_profile_id"], "")
                 p1_after = next(p for p in res2["state"]["profiles"] if p["id"] == p1)
                 self.assertEqual(p1_after["quota_snapshot"]["primary"]["used_percent"], 30.0)
+
+    def test_jwt_subscription_expiry_decode_autofill_and_manual_override(self) -> None:
+        header = base64.urlsafe_b64encode(b'{"alg":"RS256"}').decode().rstrip("=")
+        payload_obj = {
+            "https://api.openai.com/auth": {
+                "chatgpt_plan_type": "plus",
+                "chatgpt_subscription_active_until": "2027-01-09T04:24:21+00:00",
+            }
+        }
+        payload = (
+            base64.urlsafe_b64encode(json.dumps(payload_obj).encode("utf-8"))
+            .decode()
+            .rstrip("=")
+        )
+        fake_jwt = f"{header}.{payload}.sig"
+        date_str, raw_iso = decode_subscription_expiry_from_jwt(fake_jwt)
+        self.assertEqual(date_str, "2027-01-09")
+        self.assertEqual(raw_iso, "2027-01-09T04:24:21+00:00")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            auth_file = base / "auth.json"
+            auth_file.write_text(
+                json.dumps({"tokens": {"id_token": fake_jwt}}),
+                encoding="utf-8",
+            )
+            d2, iso2 = read_codex_subscription_expiry(auth_file)
+            self.assertEqual(d2, "2027-01-09")
+            self.assertEqual(iso2, "2027-01-09T04:24:21+00:00")
+
+            # 自动填充 + 手动覆盖不被自动刷新冲掉
+            root_dir = base / "Edge-Profiles"
+            root_dir.mkdir()
+            store = ConfigStore(base / "data" / "profiles.json")
+            api = LauncherApi(store=store)
+            api.save_settings({"profiles_root": str(root_dir)})
+            p1 = api.save_profile({"name": "主号", "data_dir": str(root_dir / "main")})["profile_id"]
+
+            q_auto = CodexActiveQuotaResult(
+                ok=True,
+                mode="full",
+                logged_in=True,
+                status_text="已登录 ChatGPT",
+                account_type="chatgpt",
+                account_email="main@example.com",
+                plan_type="plus",
+                subscription_expires_date="2027-01-09",
+                subscription_active_until="2027-01-09T04:24:21+00:00",
+            )
+            with mock.patch("edgepod.web_api.query_codex_active_status", return_value=q_auto):
+                res = api.refresh_codex_quota(prefer_profile_id=p1, force=True)
+                p1_state = next(p for p in res["state"]["profiles"] if p["id"] == p1)
+                self.assertEqual(p1_state["subscription_expires_at"], "2027-01-09")
+                self.assertEqual(p1_state["subscription_expires_source"], "codex-jwt")
+
+            # 手动修改日期覆盖
+            edit_res = api.save_profile(
+                {
+                    "id": p1,
+                    "name": "主号",
+                    "data_dir": str(root_dir / "main"),
+                    "subscription_expires_at": "2027-02-20",
+                }
+            )
+            self.assertTrue(edit_res["ok"], edit_res)
+            p1_manual = next(p for p in edit_res["state"]["profiles"] if p["id"] == p1)
+            self.assertEqual(p1_manual["subscription_expires_at"], "2027-02-20")
+            self.assertEqual(p1_manual["subscription_expires_source"], "manual")
+
+            # 再次自动刷新时，不得覆盖用户手动设置的日期
+            with mock.patch("edgepod.web_api.query_codex_active_status", return_value=q_auto):
+                res_after = api.refresh_codex_quota(prefer_profile_id=p1, force=True)
+                p1_keep = next(p for p in res_after["state"]["profiles"] if p["id"] == p1)
+                self.assertEqual(p1_keep["subscription_expires_at"], "2027-02-20")
+                self.assertEqual(p1_keep["subscription_expires_source"], "manual")
 
 
 if __name__ == "__main__":

@@ -93,6 +93,7 @@
           <div class="dashboard-top-tags">
             <span class="quota-strip-badge" id="dashLoginBadge">检测 Codex 中…</span>
             <span class="quota-strip-plan hidden" id="dashPlanBadge"></span>
+            <span class="sub-expiry-pill hidden" id="dashSubExpiryBadge"></span>
             <span class="dashboard-updated" id="dashUpdatedText"></span>
           </div>
           <div class="dashboard-account-row">
@@ -283,6 +284,28 @@
           </label>
         </div>
 
+        <div class="form-row switch-card">
+          <div class="switch-info">
+            <div class="switch-title">允许联动微软账号与同步 / 导入向导</div>
+            <div class="switch-desc">默认关闭（纯净基础配置：不弹欢迎/导入历史，屏蔽 Windows 账号自动同步）；需要同步书签与扩展时再勾选</div>
+          </div>
+          <label class="toggle">
+            <input id="fieldAllowMsSync" type="checkbox" />
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+
+        <div class="form-row switch-card">
+          <div class="switch-info">
+            <div class="switch-title">禁用所有扩展（<code>--disable-extensions</code>）</div>
+            <div class="switch-desc">纯净新目录默认已无用户扩展；勾选后可彻底禁止该隔离环境加载任何扩展</div>
+          </div>
+          <label class="toggle">
+            <input id="fieldDisableExtensions" type="checkbox" />
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+
         <div class="form-row">
           <div class="label-between">
             <label for="fieldDataDir">数据目录 <span class="req">*</span></label>
@@ -299,6 +322,18 @@
           <label for="fieldProxy">代理参数（可选，留空不生效）</label>
           <input id="fieldProxy" type="text" class="mono" placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080 或 --proxy-server=..." />
           <div class="field-hint">当前留空不生效；填写地址自动拼为 <code>--proxy-server=...</code>，若以 <code>--</code> 开头则原样透传。</div>
+        </div>
+
+        <div class="form-row">
+          <div class="label-between">
+            <label for="fieldSubExpires">订阅到期日（可选，支持自动识别或手动覆盖）</label>
+            <button type="button" id="resetSubAutoBtn" class="link-btn hidden">清空并恢复自动识别</button>
+          </div>
+          <div class="input-group">
+            <input id="fieldSubExpires" type="date" />
+            <button type="button" id="clearSubDateBtn" class="btn btn-subtle">清空</button>
+          </div>
+          <div class="field-hint" id="subExpiresHint">当前生效 Codex 账号会自动只读解码到期时间并填充；手动修改后将优先采用你的手动日期。</div>
         </div>
 
         <div class="form-row">

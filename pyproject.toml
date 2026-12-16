@@ -1,6 +1,6 @@
 [project]
 name = "edgepod"
-version = "1.2.1"
+version = "1.2.2"
 description = "EdgePod — Windows 11 轻量 Edge 多配置隔离启动器"
 readme = "README.md"
 license = { text = "MIT" }

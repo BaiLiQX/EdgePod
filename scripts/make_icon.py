@@ -114,10 +114,74 @@ def _render_icon_rgba(size: int) -> bytes:
     return bytes(buf)
 
 
-def build_ico(output_path: Path, sizes: tuple[int, ...] = (16, 32, 48, 64, 256)) -> Path:
+def _render_pod_edge_rgba(size: int) -> bytes:
+    """渲染 EdgePod 隔离浏览器窗口专用图标（紫罗兰-靛蓝渐变隔离舱，一眼区别于原生 Edge）。"""
+    buf = bytearray(size * size * 4)
+    aa = 1.35 / size
+
+    for y in range(size):
+        ny = (y + 0.5) / size
+        for x in range(size):
+            nx = (x + 0.5) / size
+            col = (0.0, 0.0, 0.0, 0.0)
+
+            # 1) 紫罗兰 -> 靛蓝 -> 珊瑚紫圆角底板（与原生 Edge 蓝绿漩涡强对比）
+            d_bg = _sdf_rounded_box(nx, ny, 0.5, 0.5, 0.44, 0.44, 0.21)
+            a_bg = max(0.0, min(1.0, 0.5 - d_bg / aa))
+            if a_bg > 0.0:
+                t = max(0.0, min(1.0, nx * 0.55 + ny * 0.65 - 0.1))
+                r = 0.48 - 0.18 * t
+                g = 0.22 + 0.18 * t
+                b = 0.92 + 0.03 * t
+                glow = max(0.0, 1.0 - math.hypot(nx - 0.30, ny - 0.24) * 1.6)
+                r = min(1.0, r + glow * 0.22)
+                g = min(1.0, g + glow * 0.16)
+                b = min(1.0, b + glow * 0.08)
+                col = _blend(col, (r, g, b, a_bg))
+
+            # 2) 外层白色“隔离舱”双环边框
+            d_outer = _sdf_rounded_box(nx, ny, 0.5, 0.5, 0.31, 0.31, 0.14)
+            d_inner = _sdf_rounded_box(nx, ny, 0.5, 0.5, 0.24, 0.24, 0.10)
+            a_ring = max(0.0, min(1.0, 0.5 - d_outer / aa)) * (
+                1.0 - max(0.0, min(1.0, 0.5 - d_inner / aa))
+            )
+            if a_ring > 0.0:
+                col = _blend(col, (1.0, 1.0, 1.0, a_ring * 0.94))
+
+            # 3) 中央简洁“舱内浏览器”白色小窗口块
+            d_pod = _sdf_rounded_box(nx, ny, 0.5, 0.52, 0.16, 0.13, 0.055)
+            a_pod = max(0.0, min(1.0, 0.5 - d_pod / aa))
+            if a_pod > 0.0:
+                col = _blend(col, (0.98, 0.98, 1.0, a_pod * 0.96))
+
+            # 4) 右上角青绿/琥珀高辨识度活跃角标圆点
+            d_badge_bg = math.hypot(nx - 0.74, ny - 0.26) - 0.13
+            a_badge_bg = max(0.0, min(1.0, 0.5 - d_badge_bg / aa))
+            if a_badge_bg > 0.0:
+                col = _blend(col, (0.14, 0.82, 0.62, a_badge_bg))
+
+            d_badge_core = math.hypot(nx - 0.74, ny - 0.26) - 0.055
+            a_badge_core = max(0.0, min(1.0, 0.5 - d_badge_core / aa))
+            if a_badge_core > 0.0:
+                col = _blend(col, (1.0, 1.0, 1.0, a_badge_core * 0.95))
+
+            idx = (y * size + x) * 4
+            buf[idx] = int(max(0, min(255, round(col[0] * 255))))
+            buf[idx + 1] = int(max(0, min(255, round(col[1] * 255))))
+            buf[idx + 2] = int(max(0, min(255, round(col[2] * 255))))
+            buf[idx + 3] = int(max(0, min(255, round(col[3] * 255))))
+
+    return bytes(buf)
+
+
+def build_ico(
+    output_path: Path,
+    sizes: tuple[int, ...] = (16, 32, 48, 64, 256),
+    renderer=_render_icon_rgba,
+) -> Path:
     images: list[tuple[int, bytes]] = []
     for sz in sizes:
-        rgba = _render_icon_rgba(sz)
+        rgba = renderer(sz)
         images.append((sz, _encode_rgba_png(sz, sz, rgba)))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,5 +214,7 @@ def build_ico(output_path: Path, sizes: tuple[int, ...] = (16, 32, 48, 64, 256))
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
-    out = build_ico(root / "assets" / "app.ico")
-    print(f"Generated icon: {out} ({out.stat().st_size} bytes)")
+    out_app = build_ico(root / "assets" / "app.ico", renderer=_render_icon_rgba)
+    out_pod = build_ico(root / "assets" / "pod_edge.ico", renderer=_render_pod_edge_rgba)
+    print(f"Generated app icon: {out_app} ({out_app.stat().st_size} bytes)")
+    print(f"Generated pod icon: {out_pod} ({out_pod.stat().st_size} bytes)")

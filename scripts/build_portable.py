@@ -33,7 +33,8 @@ def sha256_file(path: Path) -> str:
 
 def run_build() -> Path:
     icon_path = ROOT / "assets" / "app.ico"
-    if not icon_path.is_file():
+    pod_icon_path = ROOT / "assets" / "pod_edge.ico"
+    if not icon_path.is_file() or not pod_icon_path.is_file():
         subprocess.run([sys.executable, str(ROOT / "scripts" / "make_icon.py")], check=True)
 
     # 保护用户本地测试留在 dist/EdgePod/data/ 里的 profiles.json（绝不打进公开 zip，构建后原样恢复）
@@ -65,6 +66,7 @@ def run_build() -> Path:
         # 内嵌前端资源与图标
         f"--add-data={ROOT / 'edgepod' / 'web'};edgepod/web",
         f"--add-data={icon_path};assets",
+        f"--add-data={pod_icon_path};assets",
         # pywebview / pythonnet / clr_loader 必需数据与平台模块
         "--collect-data=webview",
         "--collect-data=pythonnet",
@@ -86,8 +88,10 @@ def run_build() -> Path:
     print(f"Building {APP_NAME} v{__version__} with PyInstaller...")
     subprocess.run(cmd, cwd=str(ROOT), check=True)
 
-    # 预创建空的便携 data 目录，并附带简明使用说明
+    # 预创建空的便携 data 目录，拷贝独立 Pod 浏览器图标供任务栏与桌面快捷方式长期引用
     (BUNDLE_DIR / "data").mkdir(parents=True, exist_ok=True)
+    (BUNDLE_DIR / "assets").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pod_icon_path, BUNDLE_DIR / "assets" / "pod_edge.ico")
     quick_guide = BUNDLE_DIR / "使用说明.txt"
     quick_guide.write_text(
         f"{APP_NAME} v{__version__}（Windows 11 绿色便携版）\n"

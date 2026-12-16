@@ -10,6 +10,7 @@ import subprocess
 
 from .edge_args import build_edge_args, format_windows_args
 from .models import Profile, sanitize_filename
+from .storage import resolve_asset_path
 
 
 CREATE_NO_WINDOW = 0x08000000
@@ -96,6 +97,9 @@ def create_desktop_shortcut(
         desc = f"{desc} - {profile.notes}"
     desc = desc.replace("\r", " ").replace("\n", " ")[:240]
 
+    pod_icon = resolve_asset_path("pod_edge.ico")
+    icon_loc = f"{pod_icon},0" if pod_icon else f"{os.path.normpath(edge_exe)},0"
+
     env = os.environ.copy()
     env.update(
         {
@@ -104,7 +108,7 @@ def create_desktop_shortcut(
             "EDGE_LNK_ARGS": args_str,
             "EDGE_LNK_WORKDIR": str(Path(edge_exe).parent),
             "EDGE_LNK_DESC": desc,
-            "EDGE_LNK_ICON": f"{os.path.normpath(edge_exe)},0",
+            "EDGE_LNK_ICON": icon_loc,
         }
     )
 

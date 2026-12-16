@@ -63,6 +63,12 @@
     fieldName: document.getElementById("fieldName"),
     fieldUrl: document.getElementById("fieldUrl"),
     fieldAppMode: document.getElementById("fieldAppMode"),
+    fieldAllowMsSync: document.getElementById("fieldAllowMsSync"),
+    fieldDisableExtensions: document.getElementById("fieldDisableExtensions"),
+    fieldSubExpires: document.getElementById("fieldSubExpires"),
+    clearSubDateBtn: document.getElementById("clearSubDateBtn"),
+    resetSubAutoBtn: document.getElementById("resetSubAutoBtn"),
+    subExpiresHint: document.getElementById("subExpiresHint"),
     fieldDataDir: document.getElementById("fieldDataDir"),
     fieldProxy: document.getElementById("fieldProxy"),
     fieldNotes: document.getElementById("fieldNotes"),
@@ -140,6 +146,7 @@
     codexDashboardCollapsed: document.getElementById("codexDashboardCollapsed"),
     dashLoginBadge: document.getElementById("dashLoginBadge"),
     dashPlanBadge: document.getElementById("dashPlanBadge"),
+    dashSubExpiryBadge: document.getElementById("dashSubExpiryBadge"),
     dashUpdatedText: document.getElementById("dashUpdatedText"),
     dashProfileName: document.getElementById("dashProfileName"),
     dashAccountSub: document.getElementById("dashAccountSub"),
@@ -445,6 +452,58 @@
     exactEl.textContent = rst.exact || "";
   }
 
+  function formatSubscriptionExpiry(dateStr, source = "") {
+    if (!dateStr) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+    if (!m) return null;
+    const target = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffDays = Math.round((target.getTime() - today.getTime()) / (24 * 60 * 60 * 1000));
+    const shortDate = `${m[2]}-${m[3]}`;
+    const srcText = source === "manual" ? "手动设置" : source === "codex-jwt" ? "自动识别" : "本地记录";
+
+    if (diffDays < 0) {
+      return {
+        label: `订阅已过期 (${shortDate})`,
+        level: "danger",
+        tip: `到期日：${dateStr}（已过期 ${Math.abs(diffDays)} 天 · ${srcText}）`,
+      };
+    }
+    if (diffDays === 0) {
+      return {
+        label: `今天到期 (${shortDate})`,
+        level: "danger",
+        tip: `到期日：${dateStr}（今天到期 · ${srcText}）`,
+      };
+    }
+    if (diffDays <= 2) {
+      return {
+        label: `剩 ${diffDays} 天到期 · ${shortDate}`,
+        level: "danger",
+        tip: `到期日：${dateStr}（剩余 ${diffDays} 天 · ${srcText}）`,
+      };
+    }
+    if (diffDays <= 7) {
+      return {
+        label: `剩 ${diffDays} 天到期 · ${shortDate}`,
+        level: "warn",
+        tip: `到期日：${dateStr}（剩余 ${diffDays} 天 · ${srcText}）`,
+      };
+    }
+    return {
+      label: `到期 ${shortDate} · 剩 ${diffDays} 天`,
+      level: "",
+      tip: `到期日：${dateStr}（剩余 ${diffDays} 天 · ${srcText}）`,
+    };
+  }
+
+  function renderSubExpiryTag(dateStr, source) {
+    const info = formatSubscriptionExpiry(dateStr, source);
+    if (!info) return "";
+    return `<span class="sub-expiry-pill ${info.level}" data-tip="${escapeHtml(info.tip)}">${escapeHtml(info.label)}</span>`;
+  }
+
   function renderCodexDashboard() {
     const d = state.data;
     const hasCodex = Boolean(d && (d.codex_exe || d.codex_quota || d.codex_desktop?.installed));
@@ -491,6 +550,21 @@
     const refreshPolicy = Number(d.settings?.quota_refresh_minutes || 0);
     const policyTag = refreshPolicy > 0 ? ` · 每 ${refreshPolicy}m 定时` : " · 手动/事件触发";
     els.dashUpdatedText.textContent = updatedAgo ? `更新于 ${updatedAgo}${policyTag}` : policyTag.slice(3);
+
+    // 订阅到期徽标（优先采用绑定卡片的日期，允许手动覆盖；未绑定时回退到当前登录 JWT 解码日期）
+    const activeExpiryDate = matchedProf?.subscription_expires_at || q?.subscription_expires_date || "";
+    const activeExpirySrc = matchedProf?.subscription_expires_at
+      ? (matchedProf.subscription_expires_source || "")
+      : (q?.subscription_expires_date ? "codex-jwt" : "");
+    const activeSubInfo = formatSubscriptionExpiry(activeExpiryDate, activeExpirySrc);
+    if (activeSubInfo) {
+      els.dashSubExpiryBadge.className = `sub-expiry-pill ${activeSubInfo.level}`.trim();
+      els.dashSubExpiryBadge.textContent = activeSubInfo.label;
+      els.dashSubExpiryBadge.setAttribute("data-tip", activeSubInfo.tip);
+      els.dashSubExpiryBadge.classList.remove("hidden");
+    } else {
+      els.dashSubExpiryBadge.classList.add("hidden");
+    }
 
     // 2. 当前生效配置与邮箱
     if (q?.logged_in) {
@@ -758,6 +832,9 @@
     const modeTag = p.app_mode
       ? `<span class="tag tag-accent">--app 应用模式</span>`
       : `<span class="tag">常规窗口</span>`;
+    const syncTag = p.allow_ms_sync ? `<span class="tag">微软联动同步</span>` : "";
+    const noExtTag = p.disable_extensions ? `<span class="tag">禁用扩展</span>` : "";
+    const subExpiryTag = renderSubExpiryTag(p.subscription_expires_at, p.subscription_expires_source);
     const proxyTag = p.proxy
       ? `<span class="tag tag-proxy" title="${escapeHtml(p.proxy)}">代理: ${escapeHtml(p.proxy)}</span>`
       : "";
@@ -777,6 +854,9 @@
                 <span class="card-title">${escapeHtml(p.name)}</span>
                 ${activePill}
                 ${modeTag}
+                ${subExpiryTag}
+                ${syncTag}
+                ${noExtTag}
                 ${renderListQuotaPills(p)}
                 ${proxyTag}
                 ${dirBadge}
@@ -811,6 +891,9 @@
         <div class="card-tags">
           ${activePill}
           ${modeTag}
+          ${subExpiryTag}
+          ${syncTag}
+          ${noExtTag}
           ${proxyTag}
           ${dirBadge}
         </div>
@@ -1228,6 +1311,16 @@
       els.fieldName.value = editing.name;
       els.fieldUrl.value = editing.startup_url || "";
       els.fieldAppMode.checked = Boolean(editing.app_mode);
+      els.fieldAllowMsSync.checked = Boolean(editing.allow_ms_sync);
+      els.fieldDisableExtensions.checked = Boolean(editing.disable_extensions);
+      els.fieldSubExpires.value = editing.subscription_expires_at || "";
+      const isManualSub = editing.subscription_expires_source === "manual" && Boolean(editing.subscription_expires_at);
+      els.resetSubAutoBtn.classList.toggle("hidden", !isManualSub);
+      els.subExpiresHint.textContent = editing.subscription_expires_source === "codex-jwt"
+        ? "当前日期由本地 Codex JWT 自动只读识别；你也可以直接修改日期进行手动覆盖。"
+        : isManualSub
+          ? "当前采用你的手动设置日期，后续自动查询不会覆盖它；点右上角可恢复自动识别。"
+          : "留空时若关联当前生效 Codex 账号会自动识别到期时间；也可手动选择日期（适用于所有 AI 订阅）。";
       els.fieldDataDir.value = editing.data_dir;
       els.fieldDataDir.readOnly = true;
       els.browseDirBtn.disabled = true;
@@ -1241,6 +1334,11 @@
       els.fieldName.value = "";
       els.fieldUrl.value = "";
       els.fieldAppMode.checked = false;
+      els.fieldAllowMsSync.checked = false;
+      els.fieldDisableExtensions.checked = false;
+      els.fieldSubExpires.value = "";
+      els.resetSubAutoBtn.classList.add("hidden");
+      els.subExpiresHint.textContent = "留空时若关联当前生效 Codex 账号会自动识别到期时间；也可手动选择日期（适用于所有 AI 订阅）。";
       els.fieldDataDir.readOnly = false;
       els.browseDirBtn.disabled = false;
       els.unlockDirBtn.classList.add("hidden");
@@ -1269,6 +1367,8 @@
       data_dir: els.fieldDataDir.value,
       startup_url: els.fieldUrl.value,
       app_mode: els.fieldAppMode.checked,
+      allow_ms_sync: els.fieldAllowMsSync.checked,
+      disable_extensions: els.fieldDisableExtensions.checked,
       proxy: els.fieldProxy.value,
       notes: els.fieldNotes.value,
     });
@@ -1300,6 +1400,9 @@
       data_dir: els.fieldDataDir.value.trim(),
       startup_url: els.fieldUrl.value.trim(),
       app_mode: els.fieldAppMode.checked,
+      allow_ms_sync: els.fieldAllowMsSync.checked,
+      disable_extensions: els.fieldDisableExtensions.checked,
+      subscription_expires_at: els.fieldSubExpires.value.trim(),
       proxy: els.fieldProxy.value.trim(),
       notes: els.fieldNotes.value.trim(),
     };
@@ -1530,6 +1633,8 @@
     els.fieldName.addEventListener("input", onProfileNameInput);
     els.fieldUrl.addEventListener("input", schedulePreviewUpdate);
     els.fieldAppMode.addEventListener("change", schedulePreviewUpdate);
+    els.fieldAllowMsSync.addEventListener("change", schedulePreviewUpdate);
+    els.fieldDisableExtensions.addEventListener("change", schedulePreviewUpdate);
     els.fieldProxy.addEventListener("input", schedulePreviewUpdate);
     els.fieldDataDir.addEventListener("input", () => {
       if (state.dirUnlocked) state.dirManuallyEdited = true;
@@ -1572,6 +1677,15 @@
     });
 
     els.profileForm.addEventListener("submit", onSubmitProfileForm);
+    els.clearSubDateBtn.addEventListener("click", () => {
+      els.fieldSubExpires.value = "";
+      els.resetSubAutoBtn.classList.add("hidden");
+    });
+    els.resetSubAutoBtn.addEventListener("click", () => {
+      els.fieldSubExpires.value = "";
+      els.resetSubAutoBtn.classList.add("hidden");
+      els.subExpiresHint.textContent = "保存后将清空手动覆盖，下次刷新 Codex 额度时自动识别填充。";
+    });
 
     // 删除确认联动
     els.deleteDirCheckbox.addEventListener("change", () => {

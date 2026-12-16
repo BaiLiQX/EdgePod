@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
+from datetime import datetime
 import json
 import os
+from pathlib import Path
 import queue
 import subprocess
 import threading
@@ -30,6 +33,8 @@ class CodexActiveQuotaResult:
     workspace_name: str = ""
     ordinary_usage_allowed: bool | None = None
     snapshot: QuotaSnapshot | None = None
+    subscription_expires_date: str = ""  # YYYY-MM-DD（来自只读 JWT 解码）
+    subscription_active_until: str = ""  # 原始 ISO 时间戳
     degraded_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -44,8 +49,67 @@ class CodexActiveQuotaResult:
             "workspace_name": self.workspace_name,
             "ordinary_usage_allowed": self.ordinary_usage_allowed,
             "snapshot": self.snapshot.to_dict() if self.snapshot else None,
+            "subscription_expires_date": self.subscription_expires_date,
+            "subscription_active_until": self.subscription_active_until,
             "degraded_reason": self.degraded_reason,
         }
+
+
+def default_codex_auth_path() -> Path:
+    """获取本机 Codex auth.json 默认路径（优先尊重 CODEX_HOME 环境变量）。"""
+    codex_home = os.environ.get("CODEX_HOME", "").strip()
+    if codex_home:
+        return Path(codex_home) / "auth.json"
+    return Path.home() / ".codex" / "auth.json"
+
+
+def decode_subscription_expiry_from_jwt(jwt_token: str) -> tuple[str, str]:
+    """仅对 JWT payload 做只读 Base64 解码，提取 chatgpt_subscription_active_until。
+
+    返回 (local_yyyy_mm_dd, raw_iso_str)；不校验/不保留任何密钥或令牌原文。
+    """
+    if not isinstance(jwt_token, str) or jwt_token.count(".") != 2:
+        return "", ""
+    try:
+        payload_b64 = jwt_token.split(".")[1]
+        payload_b64 += "=" * (-len(payload_b64) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+        if not isinstance(claims, dict):
+            return "", ""
+        auth_claim = claims.get("https://api.openai.com/auth")
+        if not isinstance(auth_claim, dict):
+            return "", ""
+        raw_until = str(auth_claim.get("chatgpt_subscription_active_until") or "").strip()
+        if not raw_until:
+            return "", ""
+        dt = datetime.fromisoformat(raw_until.replace("Z", "+00:00"))
+        local_date = dt.astimezone().strftime("%Y-%m-%d")
+        return local_date, raw_until
+    except Exception:
+        return "", ""
+
+
+def read_codex_subscription_expiry(auth_path: Path | None = None) -> tuple[str, str]:
+    """只读解码本地 ~/.codex/auth.json 的 id_token 订阅到期时间，失败优雅返回空。"""
+    target = auth_path if auth_path is not None else default_codex_auth_path()
+    try:
+        if not target.is_file():
+            return "", ""
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return "", ""
+        tokens = data.get("tokens")
+        if not isinstance(tokens, dict):
+            return "", ""
+        for field_name in ("id_token", "access_token"):
+            raw_token = tokens.get(field_name)
+            if isinstance(raw_token, str):
+                date_str, raw_iso = decode_subscription_expiry_from_jwt(raw_token)
+                if date_str:
+                    return date_str, raw_iso
+        return "", ""
+    except Exception:
+        return "", ""
 
 
 def query_codex_login_status(codex_exe: str, *, timeout: float = 6.0) -> tuple[bool, str]:
@@ -275,6 +339,7 @@ def query_codex_active_status(codex_exe: str | None) -> CodexActiveQuotaResult:
                 if acc_type.lower() == "chatgpt"
                 else f"已登录 ({acc_type or 'Codex'})"
             )
+            sub_date, sub_iso = read_codex_subscription_expiry()
             return CodexActiveQuotaResult(
                 ok=True,
                 mode="full" if (primary or secondary) else "partial",
@@ -286,6 +351,8 @@ def query_codex_active_status(codex_exe: str | None) -> CodexActiveQuotaResult:
                 workspace_name=workspace,
                 ordinary_usage_allowed=ordinary_allowed,
                 snapshot=snapshot,
+                subscription_expires_date=sub_date,
+                subscription_active_until=sub_iso,
                 degraded_reason=degraded,
             )
 
@@ -296,11 +363,14 @@ def query_codex_active_status(codex_exe: str | None) -> CodexActiveQuotaResult:
     # 优雅降级：回退到官方 `codex login status`
     try:
         logged_in, status_text = query_codex_login_status(codex_exe)
+        sub_date, sub_iso = read_codex_subscription_expiry() if logged_in else ("", "")
         return CodexActiveQuotaResult(
             ok=True,
             mode="status_only" if logged_in else "not_logged_in",
             logged_in=logged_in,
             status_text=status_text,
+            subscription_expires_date=sub_date,
+            subscription_active_until=sub_iso,
             degraded_reason=f"已降级为仅登录状态（{app_server_error}）" if app_server_error else "",
         )
     except Exception as exc:

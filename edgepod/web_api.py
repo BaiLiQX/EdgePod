@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
+from datetime import datetime
 import os
 from pathlib import Path
 import threading
@@ -253,6 +254,16 @@ class LauncherApi:
             target.quota_snapshot = result.snapshot
             changed = True
 
+        # 仅当用户未手动覆盖订阅到期日时，自动填充只读解码得到的到期日期
+        if result.subscription_expires_date and target.subscription_expires_source != "manual":
+            if (
+                target.subscription_expires_at != result.subscription_expires_date
+                or target.subscription_expires_source != "codex-jwt"
+            ):
+                target.subscription_expires_at = result.subscription_expires_date
+                target.subscription_expires_source = "codex-jwt"
+                changed = True
+
         self._matched_codex_profile_id = target.id
         if changed:
             try:
@@ -304,6 +315,8 @@ class LauncherApi:
             startup_url=str(payload.get("startup_url") or "").strip(),
             app_mode=bool(payload.get("app_mode", False)),
             proxy=str(payload.get("proxy") or "").strip(),
+            allow_ms_sync=bool(payload.get("allow_ms_sync", False)),
+            disable_extensions=bool(payload.get("disable_extensions", False)),
         )
         return {"ok": True, "command": build_command_preview(temp, edge_exe)}
 
@@ -316,6 +329,10 @@ class LauncherApi:
             startup_url = str(payload.get("startup_url") or "").strip()
             app_mode = bool(payload.get("app_mode", False))
             proxy = str(payload.get("proxy") or "").strip()
+            allow_ms_sync = bool(payload.get("allow_ms_sync", False))
+            disable_extensions = bool(payload.get("disable_extensions", False))
+            sub_expires = str(payload.get("subscription_expires_at") or "").strip()
+            sub_reset_auto = bool(payload.get("reset_subscription_auto", False))
             notes = str(payload.get("notes") or "").strip()
 
             errors = validate_profile_input(
@@ -327,6 +344,11 @@ class LauncherApi:
                 existing_profiles=self._config.profiles,
                 editing_id=editing_id,
             )
+            if sub_expires:
+                try:
+                    datetime.strptime(sub_expires, "%Y-%m-%d")
+                except ValueError:
+                    errors.append("订阅到期日期格式无效，应为 YYYY-MM-DD（例如 2027-01-09）。")
             if errors:
                 return {"ok": False, "errors": errors}
 
@@ -335,6 +357,13 @@ class LauncherApi:
                 existing = self._find_profile_locked(editing_id)
                 if existing is None:
                     return {"ok": False, "errors": ["要编辑的配置不存在。"]}
+                if sub_reset_auto:
+                    sub_source = ""
+                    sub_expires = ""
+                elif sub_expires != existing.subscription_expires_at:
+                    sub_source = "manual" if sub_expires else ""
+                else:
+                    sub_source = existing.subscription_expires_source
                 updated = Profile(
                     id=existing.id,
                     name=name,
@@ -343,6 +372,10 @@ class LauncherApi:
                     startup_url=startup_url,
                     app_mode=app_mode,
                     proxy=proxy,
+                    allow_ms_sync=allow_ms_sync,
+                    disable_extensions=disable_extensions,
+                    subscription_expires_at=sub_expires,
+                    subscription_expires_source=sub_source,
                     codex_account_email=existing.codex_account_email,
                     quota_snapshot=existing.quota_snapshot,
                     created_at=existing.created_at,
@@ -362,6 +395,10 @@ class LauncherApi:
                     startup_url=startup_url,
                     app_mode=app_mode,
                     proxy=proxy,
+                    allow_ms_sync=allow_ms_sync,
+                    disable_extensions=disable_extensions,
+                    subscription_expires_at=sub_expires,
+                    subscription_expires_source="manual" if sub_expires else "",
                     created_at=now,
                     updated_at=now,
                 )
@@ -407,6 +444,8 @@ class LauncherApi:
                 startup_url=prof.startup_url,
                 app_mode=prof.app_mode,
                 proxy=prof.proxy,
+                allow_ms_sync=prof.allow_ms_sync,
+                disable_extensions=prof.disable_extensions,
             )
             self._config.profiles.append(clone)
             try:

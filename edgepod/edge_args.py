@@ -132,6 +132,14 @@ def parse_proxy_args(proxy_raw: str) -> list[str]:
     return [f"--proxy-server={text}"]
 
 
+CLEAN_PROFILE_FLAGS = (
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-sync",
+    "--disable-features=msImplicitSignIn,msEdgeAccountConsistency",
+)
+
+
 def build_edge_args(
     profile: Profile,
     *,
@@ -141,6 +149,12 @@ def build_edge_args(
     """根据配置构建传给 msedge.exe 的参数列表（不含可执行文件本身）。"""
     data_dir = os.path.normpath(profile.data_dir.strip())
     args: list[str] = [f"--user-data-dir={data_dir}"]
+
+    if not profile.allow_ms_sync:
+        args.extend(CLEAN_PROFILE_FLAGS)
+    if profile.disable_extensions:
+        args.append("--disable-extensions")
+
     args.extend(parse_proxy_args(profile.proxy))
 
     raw_url = profile.startup_url if override_url is None else override_url

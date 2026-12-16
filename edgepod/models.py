@@ -247,6 +247,10 @@ class Profile:
     startup_url: str = ""
     app_mode: bool = False
     proxy: str = ""
+    allow_ms_sync: bool = False
+    disable_extensions: bool = False
+    subscription_expires_at: str = ""  # YYYY-MM-DD（支持自动解码填充或手动覆盖）
+    subscription_expires_source: str = ""  # "" | "codex-jwt" | "manual"
     codex_account_email: str = ""
     quota_snapshot: QuotaSnapshot | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -262,6 +266,10 @@ class Profile:
             "startup_url": self.startup_url,
             "app_mode": bool(self.app_mode),
             "proxy": self.proxy,
+            "allow_ms_sync": bool(self.allow_ms_sync),
+            "disable_extensions": bool(self.disable_extensions),
+            "subscription_expires_at": self.subscription_expires_at,
+            "subscription_expires_source": self.subscription_expires_source,
             "codex_account_email": self.codex_account_email,
             "quota_snapshot": self.quota_snapshot.to_dict() if self.quota_snapshot else None,
             "created_at": self.created_at,
@@ -279,6 +287,10 @@ class Profile:
             startup_url=str(data.get("startup_url") or "").strip(),
             app_mode=bool(data.get("app_mode", False)),
             proxy=str(data.get("proxy") or "").strip(),
+            allow_ms_sync=bool(data.get("allow_ms_sync", False)),
+            disable_extensions=bool(data.get("disable_extensions", False)),
+            subscription_expires_at=str(data.get("subscription_expires_at") or "").strip(),
+            subscription_expires_source=str(data.get("subscription_expires_source") or "").strip(),
             codex_account_email=str(data.get("codex_account_email") or "").strip(),
             quota_snapshot=QuotaSnapshot.from_dict(data.get("quota_snapshot")),
             created_at=str(data.get("created_at") or now),
