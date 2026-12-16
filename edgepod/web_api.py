@@ -732,7 +732,7 @@ class LauncherApi:
 
     # ---- Codex 设备码登录联动与 Codex 桌面端管理 ----
 
-    def start_codex_device_login(self, profile_id: str) -> dict[str, Any]:
+    def start_codex_device_login(self, profile_id: str, method: str = "browser") -> dict[str, Any]:
         with self._lock:
             prof = self._find_profile_locked(profile_id)
             edge_exe = self._current_edge_exe_locked()
@@ -755,6 +755,7 @@ class LauncherApi:
             profile=prof,
             edge_exe=edge_exe,
             codex_exe=codex_exe,
+            method=method,
             copy_clipboard_fn=_set_windows_clipboard,
         )
 

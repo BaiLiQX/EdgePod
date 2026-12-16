@@ -365,38 +365,48 @@
     </div>
   </div>
 
-  <!-- Codex 设备码登录弹窗 -->
+  <!-- Codex 登录弹窗（默认浏览器 OAuth，支持切换设备码备选） -->
   <div id="codexModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal modal-md">
       <div class="modal-header">
         <div>
-          <h2>Codex 设备码登录</h2>
+          <h2>登录 Codex</h2>
           <p class="modal-subtitle" id="codexModalSubtitle">使用对应隔离 Edge 完成授权 · 保持原有 .codex 工作环境与配置不变</p>
         </div>
         <button class="icon-close" id="codexCloseIconBtn" aria-label="关闭">×</button>
       </div>
 
       <div class="modal-body">
+        <div class="codex-mode-tabs" id="codexModeTabs" role="tablist">
+          <button type="button" class="mode-tab active" data-codex-mode="browser">浏览器 OAuth（推荐 · 全账号通用）</button>
+          <button type="button" class="mode-tab" data-codex-mode="device">设备码登录（备选）</button>
+        </div>
+
         <div id="codexStatusCard" class="codex-status-card starting">
           <div class="codex-status-head">
             <span id="codexStatusSpinner" class="mini-spinner"></span>
-            <span id="codexStatusTitle">正在获取一次性设备码…</span>
+            <span id="codexStatusTitle">正在创建官方授权链接…</span>
           </div>
-          <div id="codexStatusMessage" class="codex-status-msg">正在调用本机 codex login --device-auth…</div>
+          <div id="codexStatusMessage" class="codex-status-msg">正在通过官方 codex app-server 创建浏览器 OAuth 授权…</div>
         </div>
 
         <div id="codexCodeSection" class="codex-code-section hidden">
-          <div class="codex-code-label-row">
-            <span>一次性设备码</span>
-            <span id="codexCopiedPill" class="copied-pill hidden">已自动复制到剪贴板</span>
-          </div>
-          <div class="codex-code-box">
-            <span id="codexCodeText" class="codex-code-value mono">----</span>
-            <button type="button" id="codexCopyCodeBtn" class="btn btn-subtle btn-sm">复制设备码</button>
+          <div id="codexCodeBlock">
+            <div class="codex-code-label-row">
+              <span>一次性设备码</span>
+              <span id="codexCopiedPill" class="copied-pill hidden">已自动复制到剪贴板</span>
+            </div>
+            <div class="codex-code-box">
+              <span id="codexCodeText" class="codex-code-value mono">----</span>
+              <button type="button" id="codexCopyCodeBtn" class="btn btn-subtle btn-sm">复制设备码</button>
+            </div>
           </div>
           <div class="codex-url-row">
             <span id="codexUrlText" class="mono codex-url-text"></span>
-            <button type="button" id="codexReopenEdgeBtn" class="btn btn-subtle btn-sm">在隔离 Edge 重新打开</button>
+            <div class="codex-url-actions">
+              <button type="button" id="codexCopyUrlBtn" class="btn btn-subtle btn-sm">复制链接</button>
+              <button type="button" id="codexReopenEdgeBtn" class="btn btn-subtle btn-sm">在隔离 Edge 重新打开</button>
+            </div>
           </div>
         </div>
 
@@ -411,7 +421,7 @@
         <pre id="codexLogBox" class="cmd-preview hidden"></pre>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新获取设备码</button>
+          <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新发起登录</button>
           <button type="button" class="btn btn-subtle" id="codexCancelBtn">取消登录</button>
         </div>
       </div>

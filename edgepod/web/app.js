@@ -15,6 +15,7 @@
     deleteSafety: null,
     codexSessionId: "",
     codexProfileId: "",
+    codexMethod: "browser",
     codexPollTimer: null,
     codexRestartBusy: false,
     codexQuotaBusy: false,
@@ -104,16 +105,19 @@
     codexDesktopActionBtn: document.getElementById("codexDesktopActionBtn"),
     codexModal: document.getElementById("codexModal"),
     codexModalSubtitle: document.getElementById("codexModalSubtitle"),
+    codexModeTabs: document.getElementById("codexModeTabs"),
     codexCloseIconBtn: document.getElementById("codexCloseIconBtn"),
     codexStatusCard: document.getElementById("codexStatusCard"),
     codexStatusSpinner: document.getElementById("codexStatusSpinner"),
     codexStatusTitle: document.getElementById("codexStatusTitle"),
     codexStatusMessage: document.getElementById("codexStatusMessage"),
     codexCodeSection: document.getElementById("codexCodeSection"),
+    codexCodeBlock: document.getElementById("codexCodeBlock"),
     codexCopiedPill: document.getElementById("codexCopiedPill"),
     codexCodeText: document.getElementById("codexCodeText"),
     codexCopyCodeBtn: document.getElementById("codexCopyCodeBtn"),
     codexUrlText: document.getElementById("codexUrlText"),
+    codexCopyUrlBtn: document.getElementById("codexCopyUrlBtn"),
     codexReopenEdgeBtn: document.getElementById("codexReopenEdgeBtn"),
     codexDesktopCard: document.getElementById("codexDesktopCard"),
     codexDesktopCardTitle: document.getElementById("codexDesktopCardTitle"),
@@ -579,7 +583,7 @@
           </div>
           <div class="card-actions-right">
             <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">启动</button>
-            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" title="通过设备码登录 Codex（使用此隔离 Edge 打开授权页，保持 .codex 配置一致）">登录 Codex</button>
+            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
             <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="在此隔离 Edge 打开 chatgpt.com/codex/settings/usage 查看额度">查额度</button>
             ${closeBtn}
             <div class="card-tools-group">${renderUtilityIcons(p)}${renderManageIcons(p.id)}</div>
@@ -624,7 +628,7 @@
               <svg class="icon-xs" viewBox="0 0 20 20" fill="currentColor"><path d="M6.5 4.2a1 1 0 0 1 1.52-.85l8.4 5.8a1 1 0 0 1 0 1.7l-8.4 5.8A1 1 0 0 1 6.5 15.8V4.2Z"/></svg>
               <span>${running ? "打开" : "启动"}</span>
             </button>
-            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" title="调用 codex login --device-auth 并用此隔离 Edge 打开授权页">登录 Codex</button>
+            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
             <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="用此隔离 Edge 打开 Codex Usage 页面查额度">查额度</button>
             ${closeBtn}
           </div>
@@ -875,11 +879,20 @@
     }
   }
 
-  async function startCodexDeviceLogin(prof) {
+  function syncCodexModeTabs(method) {
+    state.codexMethod = method === "device" ? "device" : "browser";
+    for (const tab of els.codexModeTabs.querySelectorAll(".mode-tab")) {
+      tab.classList.toggle("active", tab.dataset.codexMode === state.codexMethod);
+    }
+  }
+
+  async function startCodexDeviceLogin(prof, method = "browser") {
     stopCodexPoll();
     state.codexProfileId = prof.id;
     state.codexSessionId = "";
+    syncCodexModeTabs(method);
 
+    const isDevice = state.codexMethod === "device";
     els.codexModalSubtitle.textContent = `使用「${prof.name}」隔离 Edge 完成授权 · 原有 .codex 工作环境与配置保持不变`;
     els.codexCodeSection.classList.add("hidden");
     els.codexDesktopCard.classList.add("hidden");
@@ -887,16 +900,18 @@
     els.codexRetryBtn.classList.add("hidden");
     els.codexStatusCard.className = "codex-status-card starting";
     els.codexStatusSpinner.classList.remove("hidden");
-    els.codexStatusTitle.textContent = "正在获取一次性设备码…";
-    els.codexStatusMessage.textContent = "正在调用本机 codex login --device-auth…";
+    els.codexStatusTitle.textContent = isDevice ? "正在获取一次性设备码…" : "正在创建官方 OAuth 授权链接…";
+    els.codexStatusMessage.textContent = isDevice
+      ? "正在调用本机 codex login --device-auth…"
+      : "正在通过官方 codex app-server 创建浏览器 OAuth 授权…";
     els.codexCancelBtn.textContent = "取消登录";
     els.codexModal.classList.remove("hidden");
 
-    const res = await api().start_codex_device_login(prof.id);
+    const res = await api().start_codex_device_login(prof.id, state.codexMethod);
     if (!res || !res.ok) {
       els.codexStatusCard.className = "codex-status-card failed";
       els.codexStatusSpinner.classList.add("hidden");
-      els.codexStatusTitle.textContent = "无法启动 Codex 设备码登录";
+      els.codexStatusTitle.textContent = "无法启动 Codex 登录";
       els.codexStatusMessage.textContent = res?.message || res?.session?.message || "未知错误";
       els.codexCancelBtn.textContent = "关闭";
       els.codexRetryBtn.classList.remove("hidden");
@@ -932,6 +947,7 @@
 
   function renderCodexSession(sess) {
     const st = sess.status;
+    const isDevice = sess.method === "device";
     els.codexStatusCard.className = `codex-status-card ${st}`;
     els.codexStatusMessage.textContent = sess.message || "";
 
@@ -939,9 +955,9 @@
     els.codexStatusSpinner.classList.toggle("hidden", !active);
 
     const titles = {
-      starting: "正在获取一次性设备码…",
-      awaiting_auth: "等待在隔离 Edge 中确认授权…",
-      succeeded: "Codex 设备码授权成功",
+      starting: isDevice ? "正在获取一次性设备码…" : "正在创建官方 OAuth 授权链接…",
+      awaiting_auth: isDevice ? "等待在隔离 Edge 中粘贴设备码…" : "等待在隔离 Edge 中点击授权…",
+      succeeded: "Codex 登录授权成功",
       failed: "Codex 登录未完成",
       cancelled: "已取消登录",
     };
@@ -951,6 +967,7 @@
 
     if (sess.user_code || sess.verification_url) {
       els.codexCodeSection.classList.remove("hidden");
+      els.codexCodeBlock.classList.toggle("hidden", !isDevice || !sess.user_code);
       els.codexCodeText.textContent = sess.user_code || "----";
       els.codexCopiedPill.classList.toggle("hidden", !sess.code_copied);
       els.codexUrlText.textContent = sess.verification_url || "";
@@ -1437,13 +1454,26 @@
       const res = await api().copy_to_clipboard(code);
       showToast(res.ok ? `设备码 ${code} 已复制` : res.message, res.ok ? "success" : "error");
     });
+    els.codexCopyUrlBtn.addEventListener("click", async () => {
+      const url = els.codexUrlText.textContent || "";
+      const res = await api().copy_to_clipboard(url);
+      showToast(res.ok ? "授权链接已复制到剪贴板" : res.message, res.ok ? "success" : "error");
+    });
     els.codexReopenEdgeBtn.addEventListener("click", async () => {
       const res = await api().reopen_codex_auth_page();
       showToast(res.message, res.ok ? "success" : "error");
     });
+    els.codexModeTabs.addEventListener("click", (e) => {
+      const tab = e.target.closest(".mode-tab");
+      if (!tab) return;
+      const mode = tab.dataset.codexMode;
+      if (mode === state.codexMethod && state.codexPollTimer) return;
+      const prof = findProfile(state.codexProfileId);
+      if (prof) startCodexDeviceLogin(prof, mode);
+    });
     els.codexRetryBtn.addEventListener("click", () => {
       const prof = findProfile(state.codexProfileId);
-      if (prof) startCodexDeviceLogin(prof);
+      if (prof) startCodexDeviceLogin(prof, state.codexMethod);
     });
 
     // Codex 额度刷新与剪贴板导入弹窗事件

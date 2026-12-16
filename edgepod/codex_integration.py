@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
+import json
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from . import __version__
 from .models import Profile
 from .win_process import (
     GW_OWNER,
@@ -393,17 +395,19 @@ def restart_codex_desktop(*, wait_timeout: float = 10.0) -> dict[str, Any]:
 
 @dataclass
 class CodexLoginSession:
-    """单次 codex login --device-auth 会话状态。"""
+    """单次 Codex 登录会话状态（支持 browser OAuth 与 device 设备码两种模式）。"""
 
     session_id: str
     profile_id: str
     profile_name: str
+    method: str = "browser"  # "browser" | "device"
     status: str = "starting"  # starting | awaiting_auth | succeeded | failed | cancelled
     verification_url: str = ""
     user_code: str = ""
+    login_id: str = ""
     code_copied: bool = False
     edge_opened: bool = False
-    message: str = "正在调用 codex login --device-auth 获取设备码…"
+    message: str = "正在向 Codex 请求官方授权链接…"
     output_lines: list[str] = field(default_factory=list)
     exit_code: int | None = None
     _proc: subprocess.Popen[str] | None = field(default=None, repr=False)
@@ -415,6 +419,7 @@ class CodexLoginSession:
             "session_id": self.session_id,
             "profile_id": self.profile_id,
             "profile_name": self.profile_name,
+            "method": self.method,
             "status": self.status,
             "verification_url": self.verification_url,
             "user_code": self.user_code,
@@ -428,7 +433,7 @@ class CodexLoginSession:
 
 
 class CodexDeviceLoginManager:
-    """管理当前活跃的 Codex 设备码登录子进程与状态轮询。"""
+    """管理当前活跃的 Codex 登录会话（支持官方浏览器 OAuth 与设备码双模式）。"""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -440,14 +445,233 @@ class CodexDeviceLoginManager:
         profile: Profile,
         edge_exe: str,
         codex_exe: str,
+        method: str = "browser",
         copy_clipboard_fn: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
         self.cancel()
 
+        clean_method = "device" if (method or "").strip().lower() == "device" else "browser"
+        if clean_method == "browser":
+            return self._start_browser_oauth(
+                profile=profile,
+                edge_exe=edge_exe,
+                codex_exe=codex_exe,
+            )
+        return self._start_device_code(
+            profile=profile,
+            edge_exe=edge_exe,
+            codex_exe=codex_exe,
+            copy_clipboard_fn=copy_clipboard_fn,
+        )
+
+    def _start_browser_oauth(
+        self,
+        *,
+        profile: Profile,
+        edge_exe: str,
+        codex_exe: str,
+    ) -> dict[str, Any]:
         session = CodexLoginSession(
             session_id=uuid.uuid4().hex,
             profile_id=profile.id,
             profile_name=profile.name,
+            method="browser",
+            message="正在通过官方 codex app-server 创建浏览器 OAuth 授权链接…",
+            _profile=profile,
+            _edge_exe=edge_exe,
+        )
+
+        creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
+        try:
+            proc = subprocess.Popen(
+                [codex_exe, "app-server", "--stdio"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            session.status = "failed"
+            session.message = f"无法启动 codex app-server：{exc}"
+            with self._lock:
+                self._session = session
+            return {"ok": False, "session": session.to_dict()}
+
+        session._proc = proc
+        with self._lock:
+            self._session = session
+
+        worker = threading.Thread(
+            target=self._watch_browser_oauth,
+            args=(session,),
+            daemon=True,
+        )
+        worker.start()
+
+        return {"ok": True, "session": session.to_dict(get_codex_desktop_status())}
+
+    def _watch_browser_oauth(self, session: CodexLoginSession) -> None:
+        proc = session._proc
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            return
+
+        try:
+            init_requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"clientInfo": {"name": "EdgePod", "version": __version__}},
+                },
+                {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "account/login/start",
+                    "params": {"type": "chatgpt"},
+                },
+            ]
+            for req in init_requests:
+                proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                with self._lock:
+                    if session.status == "cancelled":
+                        break
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+
+                # 1. account/login/start 响应
+                if msg.get("id") == 2:
+                    err = msg.get("error")
+                    if isinstance(err, dict):
+                        err_msg = str(err.get("message") or "未知错误")
+                        with self._lock:
+                            session.status = "failed"
+                            session.output_lines.append(err_msg)
+                            session.message = (
+                                f"发起浏览器 OAuth 登录失败：{err_msg}（若本地回调端口被占用，可切换为「设备码登录」重试）"
+                            )
+                        break
+
+                    result = msg.get("result")
+                    if not isinstance(result, dict) or not result.get("authUrl"):
+                        with self._lock:
+                            session.status = "failed"
+                            session.message = "codex app-server 未返回 OAuth 授权链接，请尝试切换为「设备码登录」。"
+                        break
+
+                    auth_url = str(result.get("authUrl") or "").strip()
+                    login_id = str(result.get("loginId") or "").strip()
+
+                    opened = False
+                    open_err = ""
+                    if session._profile is not None and session._edge_exe:
+                        try:
+                            launch_edge_profile(
+                                session._profile,
+                                session._edge_exe,
+                                override_url=auth_url,
+                                force_normal_window=True,
+                            )
+                            opened = True
+                        except Exception as exc:
+                            open_err = str(exc)
+
+                    with self._lock:
+                        if session.status == "cancelled":
+                            break
+                        session.verification_url = auth_url
+                        session.login_id = login_id
+                        session.edge_opened = opened
+                        session.status = "awaiting_auth"
+                        if opened:
+                            session.message = (
+                                f"已在「{session.profile_name}」隔离 Edge 打开官方 OAuth 授权页，"
+                                "无需输入设备码，直接在网页中点击授权即可自动完成登录…"
+                            )
+                        else:
+                            session.message = (
+                                f"已生成官方 OAuth 授权链接，但自动打开隔离 Edge 失败（{open_err or '未知错误'}），"
+                                "请复制下方链接到对应隔离 Edge 打开完成授权。"
+                            )
+                    continue
+
+                # 2. account/login/completed 服务端通知
+                if msg.get("method") == "account/login/completed":
+                    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+                    notif_login_id = str(params.get("loginId") or "").strip()
+                    with self._lock:
+                        if session.status == "cancelled":
+                            break
+                        if session.login_id and notif_login_id and notif_login_id != session.login_id:
+                            continue
+                        if params.get("success") is True:
+                            session.status = "succeeded"
+                            session.exit_code = 0
+                            session.message = (
+                                f"Codex 已通过浏览器 OAuth 成功授权登录至「{session.profile_name}」对应账号！"
+                                "原有 .codex 工作环境、配置与 Skills 保持不变。"
+                            )
+                        else:
+                            err_text = str(params.get("error") or "授权未完成或被取消")
+                            session.status = "failed"
+                            session.output_lines.append(err_text)
+                            session.message = f"Codex 浏览器 OAuth 登录未完成：{err_text}"
+                    break
+
+            with self._lock:
+                if session.status in ("starting", "awaiting_auth"):
+                    session.status = "failed"
+                    session.message = "Codex 登录服务意外退出，未能完成 OAuth 回调，请重试或切换设备码模式。"
+        except Exception as exc:
+            with self._lock:
+                if session.status != "cancelled":
+                    session.status = "failed"
+                    session.message = f"浏览器 OAuth 登录异常：{exc}"
+        finally:
+            for pipe in (proc.stdin, proc.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+    def _start_device_code(
+        self,
+        *,
+        profile: Profile,
+        edge_exe: str,
+        codex_exe: str,
+        copy_clipboard_fn: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        session = CodexLoginSession(
+            session_id=uuid.uuid4().hex,
+            profile_id=profile.id,
+            profile_name=profile.name,
+            method="device",
+            message="正在调用 codex login --device-auth 获取设备码…",
             _profile=profile,
             _edge_exe=edge_exe,
         )
@@ -633,11 +857,30 @@ class CodexDeviceLoginManager:
             if session is None:
                 return {"ok": True, "message": "没有进行中的登录会话。"}
             proc = session._proc
+            method = session.method
+            login_id = session.login_id
             if session.status in ("starting", "awaiting_auth"):
                 session.status = "cancelled"
-                session.message = "已取消 Codex 设备码登录。"
+                session.message = "已取消 Codex 登录。"
 
         if proc is not None and proc.poll() is None:
+            if method == "browser" and login_id and proc.stdin is not None:
+                try:
+                    proc.stdin.write(
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 3,
+                                "method": "account/login/cancel",
+                                "params": {"loginId": login_id},
+                            }
+                        )
+                        + "\n"
+                    )
+                    proc.stdin.flush()
+                    time.sleep(0.1)
+                except Exception:
+                    pass
             try:
                 proc.terminate()
                 proc.wait(timeout=2)
@@ -646,4 +889,4 @@ class CodexDeviceLoginManager:
                     proc.kill()
                 except Exception:
                     pass
-        return {"ok": True, "message": "已取消 Codex 设备码登录。"}
+        return {"ok": True, "message": "已取消 Codex 登录。"}

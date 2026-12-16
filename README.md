@@ -21,8 +21,8 @@ Windows 11 轻量 **Microsoft Edge 多配置隔离启动器**（绿色便携版�
 - **一键快捷操作**：一键启动对应 Edge（支持双击卡片快速启动）、打开数据目录、生成 Windows 桌面 `.lnk` 快捷方式（兼容 OneDrive 桌面重定向）、复制完整启动命令。
 - **可选代理参数**：每个配置预留独立代理字段，留空不生效；填写如 `http://127.0.0.1:7890`、`socks5://127.0.0.1:1080` 时自动转为 `--proxy-server=...`，填写以 `--` 开头的完整参数时直接透传。
 - **运行状态监控与优雅关闭**：基于 Win32 `NtQueryInformationProcess` 精确匹配每个 `--user-data-dir` 的运行状态与窗口数；关闭时仅向对应 Edge 顶层窗口发送标准 `WM_CLOSE` 消息让浏览器正常保存数据退出，**绝不强杀进程**。
-- **Codex 设备码一键登录联动、额度状态查询 & 桌面端优雅重启**：
-  - **设备码一键登录**：点击任意配置卡片上的「登录 Codex」，自动调用官方 `codex login --device-auth`，实时捕获一次性设备码并复制到剪贴板，同时自动用**该配置对应的隔离 Edge** 打开设备码授权页（不改动原 `--app` 设置，继续共用同一套 `~/.codex` 工作环境、规则、Skills 与插件）。
+- **Codex 双模式一键登录联动、额度状态查询 & 桌面端优雅重启**：
+  - **浏览器 OAuth（默认 · 全账号通用）+ 设备码（备选）**：点击任意配置卡片上的「登录 Codex」，默认通过官方 `codex app-server`（`account/login/start`）获取标准浏览器 OAuth 授权链接并直接用**该配置对应的隔离 Edge**打开（不弹窗干扰系统默认浏览器、无需输入设备码，兼容关闭了设备码的 Team / Business / Plus / Pro 全类型账号）；弹窗顶部亦可一键切换为「设备码登录」（`codex login --device-auth`）。全程共用同一套 `~/.codex` 工作环境、规则、Skills 与插件。
   - **当前 Codex 额度查询与卡片快照**：通过官方 `codex app-server`（不可用时自动优雅降级为 `codex login status`）查询当前生效账号的登录状态、套餐类型、5 小时/周限额及重置时间，自动缓存到对应配置卡片并标出 **「⚡ 当前 Codex 生效」**，按本地时间实时推算剩余重置倒计时或「已过重置时间」。
   - **查额度与剪贴板导入**：每张卡片提供「查额度」按钮（在对应隔离 Edge 打开 `https://chatgpt.com/codex/settings/usage`）与「导入额度」按钮（从剪贴板解析手动复制的中英文 Usage 页面文本更新卡片快照；绝不读取 Edge 内部数据，也不开启调试端口）。
   - **桌面端优雅重启**：自动探测本机 Codex 桌面端（`OpenAI.Codex`）运行状态，可一键通过 `WM_CLOSE` 正常关闭并重启 Codex 桌面端以加载新账号登录态（绝不强杀）。
@@ -66,7 +66,7 @@ uv run --group build python scripts/build_portable.py
 
 构建产物输出至 `dist/`：
 - `dist/EdgePod/` — 绿色便携文件夹
-- `dist/EdgePod-v1.1.0-win64-portable.zip` — Release 分发压缩包
+- `dist/EdgePod-v1.2.0-win64-portable.zip` — Release 分发压缩包
 - `dist/SHA256SUMS.txt` — 压缩包 SHA-256 校验值
 
 > 如需无依赖的经典 `tkinter` 界面，可运行 `python main.py --tk`。

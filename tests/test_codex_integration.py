@@ -111,6 +111,7 @@ class TestCodexIntegration(unittest.TestCase):
                     profile=prof,
                     edge_exe=r"C:\fake\msedge.exe",
                     codex_exe=str(stub_cmd),
+                    method="device",
                     copy_clipboard_fn=copied_codes.append,
                 )
                 self.assertTrue(res["ok"], res)
@@ -130,6 +131,67 @@ class TestCodexIntegration(unittest.TestCase):
             self.assertEqual(final["verification_url"], "https://auth.openai.com/codex/device")
             self.assertEqual(copied_codes, ["QWER-56789"])
             self.assertEqual(launched_calls, [("https://auth.openai.com/codex/device", True)])
+
+    def test_browser_oauth_manager_lifecycle_with_mock_app_server(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_py = Path(tmp) / "fake_app_server.py"
+            stub_py.write_text(
+                "import json, sys, time\n"
+                "for line in sys.stdin:\n"
+                "    msg = json.loads(line)\n"
+                "    if msg.get('id') == 1:\n"
+                "        print(json.dumps({'id': 1, 'result': {'codexHome': 'C:/fake'}}), flush=True)\n"
+                "    elif msg.get('id') == 2 and msg.get('method') == 'account/login/start':\n"
+                "        assert msg['params']['type'] == 'chatgpt'\n"
+                "        print(json.dumps({'id': 2, 'result': {'type': 'chatgpt', 'loginId': 'lid-123', 'authUrl': 'https://auth.openai.com/oauth/authorize?state=abc'}}), flush=True)\n"
+                "        time.sleep(0.25)\n"
+                "        print(json.dumps({'method': 'account/login/completed', 'params': {'loginId': 'lid-123', 'success': True, 'error': None}}), flush=True)\n"
+                "        break\n",
+                encoding="utf-8",
+            )
+            stub_cmd = Path(tmp) / "fake_codex.cmd"
+            stub_cmd.write_text(f'@"{sys.executable}" "{stub_py}" %*\r\n', encoding="utf-8")
+
+            launched_calls: list[tuple[str, bool]] = []
+
+            def fake_launch(profile, edge_exe, *, override_url=None, force_normal_window=False):
+                launched_calls.append((override_url or "", force_normal_window))
+                return 88888
+
+            prof = Profile(
+                name="Team 账号",
+                data_dir=str(Path(tmp) / "team-profile"),
+                startup_url="https://chatgpt.com",
+                app_mode=True,
+            )
+            mgr = CodexDeviceLoginManager()
+
+            with mock.patch("edgepod.codex_integration.launch_edge_profile", side_effect=fake_launch):
+                res = mgr.start(
+                    profile=prof,
+                    edge_exe=r"C:\fake\msedge.exe",
+                    codex_exe=str(stub_cmd),
+                    method="browser",
+                )
+                self.assertTrue(res["ok"], res)
+                sid = res["session"]["session_id"]
+
+                final = None
+                for _ in range(40):
+                    st = mgr.get_status(sid)
+                    if st["ok"] and st["session"]["status"] in ("succeeded", "failed"):
+                        final = st["session"]
+                        break
+                    time.sleep(0.1)
+
+            self.assertIsNotNone(final)
+            self.assertEqual(final["method"], "browser")
+            self.assertEqual(final["status"], "succeeded", final)
+            self.assertEqual(final["verification_url"], "https://auth.openai.com/oauth/authorize?state=abc")
+            self.assertEqual(
+                launched_calls,
+                [("https://auth.openai.com/oauth/authorize?state=abc", True)],
+            )
 
 
 if __name__ == "__main__":
