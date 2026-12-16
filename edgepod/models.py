@@ -75,6 +75,107 @@ def suggest_profile_dir(
 
 
 @dataclass
+class QuotaWindow:
+    """单个限额窗口（如 5 小时窗口或 7 天周窗口）。"""
+
+    used_percent: float | None = None
+    window_duration_mins: int | None = None
+    resets_at: int | None = None
+    reset_text: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "used_percent": self.used_percent,
+            "window_duration_mins": self.window_duration_mins,
+            "resets_at": self.resets_at,
+            "reset_text": self.reset_text,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "QuotaWindow | None":
+        if not isinstance(data, dict):
+            return None
+        used: float | None = None
+        if data.get("used_percent") is not None:
+            try:
+                used = max(0.0, min(100.0, float(data["used_percent"])))
+            except (TypeError, ValueError):
+                used = None
+        dur: int | None = None
+        if data.get("window_duration_mins") is not None:
+            try:
+                dur = int(data["window_duration_mins"])
+            except (TypeError, ValueError):
+                dur = None
+        resets: int | None = None
+        if data.get("resets_at") is not None:
+            try:
+                resets = int(data["resets_at"])
+            except (TypeError, ValueError):
+                resets = None
+        reset_text = str(data.get("reset_text") or "").strip()
+        if used is None and resets is None and not reset_text:
+            return None
+        return cls(
+            used_percent=used,
+            window_duration_mins=dur,
+            resets_at=resets,
+            reset_text=reset_text,
+        )
+
+
+@dataclass
+class QuotaSnapshot:
+    """缓存到配置卡片的最近一次 Codex 额度快照。"""
+
+    plan_type: str = ""
+    account_email: str = ""
+    primary: QuotaWindow | None = None
+    secondary: QuotaWindow | None = None
+    credits_balance: str = ""
+    source: str = ""  # "app-server" | "clipboard" | "login-status"
+    updated_at: str = field(default_factory=utc_now_iso)
+    note: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_type": self.plan_type,
+            "account_email": self.account_email,
+            "primary": self.primary.to_dict() if self.primary else None,
+            "secondary": self.secondary.to_dict() if self.secondary else None,
+            "credits_balance": self.credits_balance,
+            "source": self.source,
+            "updated_at": self.updated_at,
+            "note": self.note,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> "QuotaSnapshot | None":
+        if not isinstance(data, dict):
+            return None
+        primary = QuotaWindow.from_dict(data.get("primary"))
+        secondary = QuotaWindow.from_dict(data.get("secondary"))
+        plan_type = str(data.get("plan_type") or "").strip()
+        account_email = str(data.get("account_email") or "").strip()
+        credits_balance = str(data.get("credits_balance") or "").strip()
+        source = str(data.get("source") or "").strip()
+        updated_at = str(data.get("updated_at") or "").strip() or utc_now_iso()
+        note = str(data.get("note") or "").strip()
+        if not any([primary, secondary, plan_type, note]):
+            return None
+        return cls(
+            plan_type=plan_type,
+            account_email=account_email,
+            primary=primary,
+            secondary=secondary,
+            credits_balance=credits_balance,
+            source=source,
+            updated_at=updated_at,
+            note=note,
+        )
+
+
+@dataclass
 class AppSettings:
     """应用全局设置。"""
 
@@ -83,6 +184,7 @@ class AppSettings:
     codex_exe: str = ""
     auto_refresh_seconds: int = DEFAULT_REFRESH_SECONDS
     theme: str = "system"  # "system" | "light" | "dark"
+    active_codex_profile_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -91,6 +193,7 @@ class AppSettings:
             "codex_exe": self.codex_exe,
             "auto_refresh_seconds": self.auto_refresh_seconds,
             "theme": self.theme,
+            "active_codex_profile_id": self.active_codex_profile_id,
         }
 
     @classmethod
@@ -107,12 +210,14 @@ class AppSettings:
             refresh = DEFAULT_REFRESH_SECONDS
         raw_theme = str(data.get("theme") or "system").strip().lower()
         theme = raw_theme if raw_theme in ("system", "light", "dark") else "system"
+        active_codex_profile_id = str(data.get("active_codex_profile_id") or "").strip()
         return cls(
             profiles_root=root or DEFAULT_PROFILES_ROOT,
             edge_exe=edge_exe,
             codex_exe=codex_exe,
             auto_refresh_seconds=refresh,
             theme=theme,
+            active_codex_profile_id=active_codex_profile_id,
         )
 
 
@@ -126,6 +231,8 @@ class Profile:
     startup_url: str = ""
     app_mode: bool = False
     proxy: str = ""
+    codex_account_email: str = ""
+    quota_snapshot: QuotaSnapshot | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
@@ -139,6 +246,8 @@ class Profile:
             "startup_url": self.startup_url,
             "app_mode": bool(self.app_mode),
             "proxy": self.proxy,
+            "codex_account_email": self.codex_account_email,
+            "quota_snapshot": self.quota_snapshot.to_dict() if self.quota_snapshot else None,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
@@ -154,6 +263,8 @@ class Profile:
             startup_url=str(data.get("startup_url") or "").strip(),
             app_mode=bool(data.get("app_mode", False)),
             proxy=str(data.get("proxy") or "").strip(),
+            codex_account_email=str(data.get("codex_account_email") or "").strip(),
+            quota_snapshot=QuotaSnapshot.from_dict(data.get("quota_snapshot")),
             created_at=str(data.get("created_at") or now),
             updated_at=str(data.get("updated_at") or now),
         )

@@ -85,6 +85,25 @@
     <!-- 告警条（配置文件损坏备份提醒或未检测到 Edge） -->
     <div id="bannerWarning" class="warning-banner hidden"></div>
 
+    <!-- 当前生效 Codex 状态与额度摘要条 -->
+    <section id="codexQuotaStrip" class="codex-quota-strip hidden">
+      <div class="quota-strip-left">
+        <span class="quota-strip-badge" id="codexStripLoginBadge">检测 Codex 状态中…</span>
+        <span class="quota-strip-plan hidden" id="codexStripPlanBadge"></span>
+        <span class="quota-strip-active" id="codexStripActiveProfile"></span>
+        <span class="quota-strip-metrics" id="codexStripMetrics"></span>
+      </div>
+      <div class="quota-strip-right">
+        <button id="refreshCodexQuotaBtn" class="btn btn-subtle btn-sm" title="通过官方 codex app-server / codex login status 查询当前生效账号额度">
+          <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27" stroke-linecap="round" />
+            <path d="M16.5 3.8v3.1h-3.1" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>刷新额度</span>
+        </button>
+      </div>
+    </section>
+
     <!-- 过滤条与视图切换 -->
     <section class="toolbar">
       <div class="filter-pills" id="filterPills">
@@ -394,6 +413,41 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新获取设备码</button>
           <button type="button" class="btn btn-subtle" id="codexCancelBtn">取消登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 剪贴板导入 Usage 额度弹窗 -->
+  <div id="usageImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2>导入 Usage 额度快照</h2>
+          <p class="modal-subtitle" id="usageImportSubtitle">仅解析你手动复制的文本，不读取 Edge 内部数据</p>
+        </div>
+        <button class="icon-close" data-close-modal="usageImportModal" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="usage-guide-row">
+          <span>在对应隔离 Edge 打开 Usage 页面后，全选（<code>Ctrl+A</code>）或框选复制（<code>Ctrl+C</code>）额度区域，再点下方按钮导入。</span>
+          <button type="button" id="usageModalOpenPageBtn" class="btn btn-subtle btn-sm">打开 Usage 页面</button>
+        </div>
+
+        <div class="form-row">
+          <div class="label-between">
+            <label for="usageImportTextarea">粘贴的 Usage 页面文本</label>
+            <button type="button" id="usageReadClipboardBtn" class="link-btn">从剪贴板读取</button>
+          </div>
+          <textarea id="usageImportTextarea" class="usage-textarea" rows="7" placeholder="示例：&#10;5-hour usage limit&#10;66% remaining · Resets in 3h 25m&#10;&#10;Weekly usage limit&#10;81% remaining · Resets Dec 22, 2026 3:45 PM"></textarea>
+        </div>
+
+        <div id="usageImportError" class="form-errors hidden"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" data-close-modal="usageImportModal">取消</button>
+          <button type="button" class="btn btn-primary" id="usageImportSubmitBtn">解析并更新卡片额度</button>
         </div>
       </div>
     </div>

@@ -17,6 +17,12 @@ from .codex_integration import (
     launch_codex_desktop,
     restart_codex_desktop,
 )
+from .codex_quota import (
+    CODEX_USAGE_URL,
+    CodexActiveQuotaResult,
+    parse_usage_clipboard_text,
+    query_codex_active_status,
+)
 from .edge_args import build_command_preview, find_edge_executable
 from .models import (
     AppConfig,
@@ -92,6 +98,46 @@ def _set_windows_clipboard(text: str) -> None:
         user32.CloseClipboard()
 
 
+def _get_windows_clipboard() -> str:
+    """使用 Win32 API 读取剪贴板 Unicode 文本。"""
+    if os.name != "nt":  # pragma: no cover
+        return ""
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = wintypes.HANDLE
+    user32.CloseClipboard.argtypes = []
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalLock.restype = wintypes.LPVOID
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+        return ""
+    if not user32.OpenClipboard(None):
+        raise OSError("无法打开系统剪贴板。")
+    try:
+        handle = user32.GetClipboardData(CF_UNICODETEXT)
+        if not handle:
+            return ""
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            return ""
+        try:
+            return ctypes.wstring_at(ptr)
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
+
+
 class LauncherApi:
     """暴露给 WebView2 前端的桥接 API（内部状态全部使用下划线前缀，避免 pywebview 递归序列化）。"""
 
@@ -102,6 +148,8 @@ class LauncherApi:
         self._load_warning: str = ""
         self._config: AppConfig = self._load_initial_config()
         self._codex_login = CodexDeviceLoginManager()
+        self._last_codex_quota: dict[str, Any] | None = None
+        self._matched_codex_profile_id: str = self._config.settings.active_codex_profile_id
 
     def _attach_window(self, window: Any) -> None:
         self._window = window
@@ -157,11 +205,13 @@ class LauncherApi:
         )
 
         items: list[dict[str, Any]] = []
+        active_codex_id = self._matched_codex_profile_id or self._config.settings.active_codex_profile_id
         for prof in self._config.profiles:
             st = statuses.get(prof.id, ProfileRuntimeStatus())
             data = prof.to_dict()
             data["runtime"] = self._serialize_status(st, prof.data_dir)
             data["command_preview"] = build_command_preview(prof, edge_exe)
+            data["is_active_codex"] = bool(active_codex_id and prof.id == active_codex_id)
             items.append(data)
 
         return {
@@ -173,10 +223,81 @@ class LauncherApi:
             "codex_exe": codex_exe or "",
             "detected_codex": detected_codex or "",
             "codex_desktop": codex_desktop.to_dict(),
+            "codex_quota": self._last_codex_quota,
+            "matched_codex_profile_id": active_codex_id,
+            "codex_usage_url": CODEX_USAGE_URL,
             "settings": self._config.settings.to_dict(),
             "profiles": items,
             "load_warning": self._load_warning,
         }
+
+    def _apply_codex_quota_locked(
+        self,
+        result: CodexActiveQuotaResult,
+        *,
+        prefer_profile_id: str = "",
+    ) -> str:
+        """将当前 Codex 状态/额度与本地配置卡片对齐并持久化缓存，返回匹配到的 profile_id。"""
+        self._last_codex_quota = result.to_dict()
+        if not result.logged_in:
+            self._matched_codex_profile_id = ""
+            return ""
+
+        email_cf = result.account_email.casefold() if result.account_email else ""
+        target: Profile | None = None
+
+        if prefer_profile_id:
+            target = self._find_profile_locked(prefer_profile_id)
+        if target is None and email_cf:
+            for prof in self._config.profiles:
+                if prof.codex_account_email and prof.codex_account_email.casefold() == email_cf:
+                    target = prof
+                    break
+        if target is None and self._config.settings.active_codex_profile_id:
+            cand = self._find_profile_locked(self._config.settings.active_codex_profile_id)
+            if cand is not None:
+                # 若候选卡片尚未绑定邮箱，或接口未返回邮箱，或邮箱一致，则匹配；
+                # 若邮箱明显不同（用户在外部分切换了另一个账号），避免覆盖旧卡片快照。
+                if (
+                    not cand.codex_account_email
+                    or not email_cf
+                    or cand.codex_account_email.casefold() == email_cf
+                ):
+                    target = cand
+
+        if target is None:
+            self._matched_codex_profile_id = ""
+            return ""
+
+        changed = False
+        if self._config.settings.active_codex_profile_id != target.id:
+            self._config.settings.active_codex_profile_id = target.id
+            changed = True
+
+        if result.account_email:
+            for other in self._config.profiles:
+                if (
+                    other.id != target.id
+                    and other.codex_account_email
+                    and other.codex_account_email.casefold() == email_cf
+                ):
+                    other.codex_account_email = ""
+                    changed = True
+            if target.codex_account_email != result.account_email:
+                target.codex_account_email = result.account_email
+                changed = True
+
+        if result.snapshot is not None:
+            target.quota_snapshot = result.snapshot
+            changed = True
+
+        self._matched_codex_profile_id = target.id
+        if changed:
+            try:
+                self._save_locked()
+            except Exception:
+                pass
+        return target.id
 
     # ---- 前端调用的公开方法 ----
 
@@ -260,6 +381,8 @@ class LauncherApi:
                     startup_url=startup_url,
                     app_mode=app_mode,
                     proxy=proxy,
+                    codex_account_email=existing.codex_account_email,
+                    quota_snapshot=existing.quota_snapshot,
                     created_at=existing.created_at,
                     updated_at=now,
                 )
@@ -476,6 +599,10 @@ class LauncherApi:
 
         with self._lock:
             self._config.profiles = [p for p in self._config.profiles if p.id != prof.id]
+            if self._config.settings.active_codex_profile_id == prof.id:
+                self._config.settings.active_codex_profile_id = ""
+            if self._matched_codex_profile_id == prof.id:
+                self._matched_codex_profile_id = ""
             try:
                 self._save_locked()
             except Exception as exc:
@@ -516,12 +643,14 @@ class LauncherApi:
             return {"ok": False, "errors": errors}
 
         with self._lock:
+            prev_active = self._config.settings.active_codex_profile_id
             self._config.settings = AppSettings(
                 profiles_root=os.path.normpath(root),
                 edge_exe=os.path.normpath(edge_exe) if edge_exe else "",
                 codex_exe=os.path.normpath(codex_exe) if codex_exe else "",
                 auto_refresh_seconds=refresh,
                 theme=theme,
+                active_codex_profile_id=prev_active,
             )
             try:
                 self._save_locked()
@@ -654,6 +783,146 @@ class LauncherApi:
             "message": msg,
             "desktop": get_codex_desktop_status(check_installed=False).to_dict(),
         }
+
+    # ---- Codex 额度查询、Usage 页面打开与剪贴板额度导入 ----
+
+    def refresh_codex_quota(self, prefer_profile_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            codex_exe = self._current_codex_exe_locked()
+
+        result = query_codex_active_status(codex_exe)
+        with self._lock:
+            matched_id = self._apply_codex_quota_locked(
+                result,
+                prefer_profile_id=(prefer_profile_id or "").strip(),
+            )
+            state = self._serialize_state_locked(include_runtime=True)
+
+        return {
+            "ok": result.ok,
+            "codex_quota": result.to_dict(),
+            "matched_profile_id": matched_id,
+            "message": result.status_text,
+            "state": state,
+        }
+
+    def bind_active_codex_profile(self, profile_id: str) -> dict[str, Any]:
+        with self._lock:
+            prof = self._find_profile_locked(profile_id)
+            if prof is None:
+                return {"ok": False, "message": "未找到对应配置。"}
+            codex_exe = self._current_codex_exe_locked()
+
+        result = query_codex_active_status(codex_exe)
+        with self._lock:
+            if result.logged_in:
+                self._apply_codex_quota_locked(result, prefer_profile_id=prof.id)
+            else:
+                self._config.settings.active_codex_profile_id = prof.id
+                self._matched_codex_profile_id = prof.id
+                try:
+                    self._save_locked()
+                except Exception:
+                    pass
+            state = self._serialize_state_locked(include_runtime=True)
+
+        return {
+            "ok": True,
+            "message": f"已将当前 Codex 生效账号关联至「{prof.name}」。",
+            "state": state,
+        }
+
+    def open_usage_page(self, profile_id: str) -> dict[str, Any]:
+        with self._lock:
+            prof = self._find_profile_locked(profile_id)
+            edge_exe = self._current_edge_exe_locked()
+
+        if prof is None:
+            return {"ok": False, "message": "未找到对应配置。"}
+        if not edge_exe:
+            return {
+                "ok": False,
+                "message": "未能自动检测到 Microsoft Edge，请先在「设置」中指定 msedge.exe 路径。",
+            }
+
+        try:
+            launch_edge_profile(
+                prof,
+                edge_exe,
+                override_url=CODEX_USAGE_URL,
+                force_normal_window=True,
+            )
+        except Exception as exc:
+            return {"ok": False, "message": f"打开 Usage 页面失败：{exc}"}
+
+        return {
+            "ok": True,
+            "url": CODEX_USAGE_URL,
+            "message": f"已在「{prof.name}」隔离 Edge 打开 Codex Usage 页面；复制页面额度文本后点击「导入额度」即可更新卡片。",
+        }
+
+    def import_usage_from_clipboard(
+        self,
+        profile_id: str,
+        raw_text: str = "",
+    ) -> dict[str, Any]:
+        with self._lock:
+            prof = self._find_profile_locked(profile_id)
+        if prof is None:
+            return {"ok": False, "message": "未找到对应配置。"}
+
+        text = (raw_text or "").strip()
+        if not text:
+            try:
+                text = _get_windows_clipboard()
+            except Exception as exc:
+                return {"ok": False, "message": f"读取剪贴板失败：{exc}"}
+
+        try:
+            snapshot = parse_usage_clipboard_text(text)
+        except ValueError as exc:
+            return {"ok": False, "code": "parse_failed", "message": str(exc)}
+
+        with self._lock:
+            target = self._find_profile_locked(profile_id)
+            if target is None:
+                return {"ok": False, "message": "未找到对应配置。"}
+            prev = target.quota_snapshot
+            if prev is not None:
+                if not snapshot.plan_type and prev.plan_type:
+                    snapshot.plan_type = prev.plan_type
+                if not snapshot.account_email and prev.account_email:
+                    snapshot.account_email = prev.account_email
+            elif target.codex_account_email:
+                snapshot.account_email = target.codex_account_email
+
+            target.quota_snapshot = snapshot
+            try:
+                self._save_locked()
+            except Exception as exc:
+                return {"ok": False, "message": f"保存额度快照失败：{exc}"}
+            state = self._serialize_state_locked(include_runtime=True)
+
+        parts: list[str] = []
+        if snapshot.primary and snapshot.primary.used_percent is not None:
+            rem5 = max(0, round(100 - snapshot.primary.used_percent))
+            parts.append(f"5h 剩余 {rem5}%")
+        if snapshot.secondary and snapshot.secondary.used_percent is not None:
+            rem7 = max(0, round(100 - snapshot.secondary.used_percent))
+            parts.append(f"周剩余 {rem7}%")
+        summary = " · ".join(parts) if parts else "已记录重置时间"
+        return {
+            "ok": True,
+            "message": f"已更新「{prof.name}」额度快照（{summary}）。",
+            "snapshot": snapshot.to_dict(),
+            "state": state,
+        }
+
+    def read_clipboard_text(self) -> dict[str, Any]:
+        try:
+            return {"ok": True, "text": _get_windows_clipboard()}
+        except Exception as exc:
+            return {"ok": False, "text": "", "message": str(exc)}
 
     def copy_to_clipboard(self, text: str) -> dict[str, Any]:
         try:
