@@ -303,9 +303,8 @@ def query_codex_active_status(codex_exe: str | None) -> CodexActiveQuotaResult:
                 updated_at=utc_now_iso(),
                 note=degraded,
             )
-            plan_label = f" ({plan_type.upper()})" if plan_type else ""
             status_text = (
-                f"已登录 ChatGPT{plan_label}"
+                "已登录 ChatGPT"
                 if acc_type.lower() == "chatgpt"
                 else f"已登录 ({acc_type or 'Codex'})"
             )

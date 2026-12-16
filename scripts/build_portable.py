@@ -36,6 +36,12 @@ def run_build() -> Path:
     if not icon_path.is_file():
         subprocess.run([sys.executable, str(ROOT / "scripts" / "make_icon.py")], check=True)
 
+    # 保护用户本地测试留在 dist/EdgePod/data/ 里的 profiles.json（绝不打进公开 zip，构建后原样恢复）
+    preserved_profiles: bytes | None = None
+    local_profiles_file = BUNDLE_DIR / "data" / "profiles.json"
+    if local_profiles_file.is_file():
+        preserved_profiles = local_profiles_file.read_bytes()
+
     # 清理旧产物
     if BUNDLE_DIR.exists():
         shutil.rmtree(BUNDLE_DIR)
@@ -103,6 +109,11 @@ def run_build() -> Path:
 
     checksum = sha256_file(ZIP_PATH)
     SHA_PATH.write_text(f"{checksum}  {ZIP_NAME}\n", encoding="utf-8")
+
+    if preserved_profiles is not None:
+        local_profiles_file.parent.mkdir(parents=True, exist_ok=True)
+        local_profiles_file.write_bytes(preserved_profiles)
+        print(f"Restored local user config (excluded from zip): {local_profiles_file}")
 
     dir_bytes = sum(p.stat().st_size for p in BUNDLE_DIR.rglob("*") if p.is_file())
     zip_bytes = ZIP_PATH.stat().st_size

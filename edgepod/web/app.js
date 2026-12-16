@@ -47,6 +47,7 @@
     emptyDesc: document.getElementById("emptyDesc"),
     statusText: document.getElementById("statusText"),
     toastStack: document.getElementById("toastStack"),
+    floatingTooltip: document.getElementById("floatingTooltip"),
 
     // 新建/编辑弹窗
     profileModal: document.getElementById("profileModal"),
@@ -176,7 +177,7 @@
     document.documentElement.setAttribute("data-theme", resolved);
 
     const labels = { system: "跟随系统", light: "浅色", dark: "深色" };
-    els.themeBtn.title = `当前主题：${labels[pref] || "跟随系统"}（点击切换）`;
+    els.themeBtn.setAttribute("data-tip", `当前主题：${labels[pref] || "跟随系统"}（点击切换）`);
   }
 
   systemDarkMedia.addEventListener("change", () => {
@@ -581,7 +582,7 @@
             <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" title="通过设备码登录 Codex（使用此隔离 Edge 打开授权页，保持 .codex 配置一致）">登录 Codex</button>
             <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="在此隔离 Edge 打开 chatgpt.com/codex/settings/usage 查看额度">查额度</button>
             ${closeBtn}
-            ${renderIconActionButtons(p)}
+            <div class="card-tools-group">${renderUtilityIcons(p)}${renderManageIcons(p.id)}</div>
           </div>
         </article>
       `;
@@ -618,7 +619,7 @@
         </div>
 
         <div class="card-actions">
-          <div class="card-actions-left">
+          <div class="card-actions-primary">
             <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">
               <svg class="icon-xs" viewBox="0 0 20 20" fill="currentColor"><path d="M6.5 4.2a1 1 0 0 1 1.52-.85l8.4 5.8a1 1 0 0 1 0 1.7l-8.4 5.8A1 1 0 0 1 6.5 15.8V4.2Z"/></svg>
               <span>${running ? "打开" : "启动"}</span>
@@ -627,25 +628,26 @@
             <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="用此隔离 Edge 打开 Codex Usage 页面查额度">查额度</button>
             ${closeBtn}
           </div>
-          <div class="card-actions-right">
-            ${renderIconActionButtons(p)}
+          <div class="card-actions-tools">
+            <div class="card-tools-group">${renderUtilityIcons(p)}</div>
+            <div class="card-tools-group">${renderManageIcons(p.id)}</div>
           </div>
         </div>
       </article>
     `;
   }
 
-  function renderIconActionButtons(p) {
+  function renderUtilityIcons(p) {
     const id = p.id;
     const bindBtn = !p.is_active_codex && state.data?.codex_quota?.logged_in
-      ? `<button class="btn btn-ghost btn-icon-sm" data-action="bind-codex" data-id="${id}" title="将当前生效 Codex 账号关联到此卡片">
+      ? `<button class="btn btn-ghost btn-icon-sm" data-action="bind-codex" data-id="${id}" data-tip="关联为当前生效 Codex 账号">
            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
              <path d="M10.8 3.2 5.2 10.6h4.4l-.4 6.2 5.6-7.4h-4.4l.4-6.2Z" stroke-linejoin="round" />
            </svg>
          </button>`
       : "";
     return `
-      <button class="btn btn-ghost btn-icon-sm" data-action="import-usage" data-id="${id}" title="从剪贴板导入 Usage 额度快照">
+      <button class="btn btn-ghost btn-icon-sm" data-action="import-usage" data-id="${id}" data-tip="从剪贴板导入 Usage 额度快照">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <path d="M7.5 3.5h5a1 1 0 0 1 1 1v1h-7v-1a1 1 0 0 1 1-1Z" />
           <path d="M6.5 4.8H5.3A1.8 1.8 0 0 0 3.5 6.6v8.6A1.8 1.8 0 0 0 5.3 17h9.4a1.8 1.8 0 0 0 1.8-1.8V6.6a1.8 1.8 0 0 0-1.8-1.8h-1.2" />
@@ -653,35 +655,40 @@
         </svg>
       </button>
       ${bindBtn}
-      <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" title="打开数据目录">
+      <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" data-tip="打开数据目录">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <path d="M2.8 6.2A1.8 1.8 0 0 1 4.6 4.4h3.5l1.7 1.8h5.6a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2Z" />
         </svg>
       </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="shortcut" data-id="${id}" title="生成桌面快捷方式">
+      <button class="btn btn-ghost btn-icon-sm" data-action="shortcut" data-id="${id}" data-tip="生成桌面快捷方式">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <path d="M11 4h5v5M16 4l-7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
           <path d="M15 11.5v3.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5.3 5h3.2" stroke-linecap="round" />
         </svg>
       </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="copy-cmd" data-id="${id}" title="复制启动命令">
+      <button class="btn btn-ghost btn-icon-sm" data-action="copy-cmd" data-id="${id}" data-tip="复制启动命令">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <rect x="7" y="7" width="9.5" height="9.5" rx="2" />
           <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
         </svg>
       </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="edit" data-id="${id}" title="编辑配置">
+    `;
+  }
+
+  function renderManageIcons(id) {
+    return `
+      <button class="btn btn-ghost btn-icon-sm" data-action="edit" data-id="${id}" data-tip="编辑配置">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <path d="M13.6 3.7a1.8 1.8 0 0 1 2.55 2.55l-8.4 8.4-3.45.9.9-3.45 8.4-8.4Z" stroke-linejoin="round" />
         </svg>
       </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="duplicate" data-id="${id}" title="复制一份配置（分配新目录）">
+      <button class="btn btn-ghost btn-icon-sm" data-action="duplicate" data-id="${id}" data-tip="复制一份配置（分配新目录）">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <rect x="4" y="4" width="8.5" height="8.5" rx="1.8" />
           <path d="M10.5 16h3.7a1.8 1.8 0 0 0 1.8-1.8v-3.7M13.5 13.5v-3M12 12h3" stroke-linecap="round" />
         </svg>
       </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="delete" data-id="${id}" title="删除配置">
+      <button class="btn btn-ghost btn-icon-sm" data-action="delete" data-id="${id}" data-tip="删除配置">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
           <path d="M4.5 6h11M8 6V4.5A1 1 0 0 1 9 3.5h2a1 1 0 0 1 1 1V6m-6.2 0 .6 9.2a1.5 1.5 0 0 0 1.5 1.3h4.2a1.5 1.5 0 0 0 1.5-1.3L14.2 6" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
@@ -1473,6 +1480,56 @@
       showToast(res.message, "success", 3800);
       setStatus(res.message);
     });
+
+    // 全局即时悬浮提示（支持所有带 data-tip 的图标按钮与操作按钮）
+    let tipTimer = null;
+    let tipAnchor = null;
+
+    function hideTooltip() {
+      clearTimeout(tipTimer);
+      tipAnchor = null;
+      els.floatingTooltip.classList.remove("visible");
+      els.floatingTooltip.classList.add("hidden");
+    }
+
+    function showTooltipFor(target) {
+      const text = target.getAttribute("data-tip");
+      if (!text) return;
+      els.floatingTooltip.textContent = text;
+      els.floatingTooltip.classList.remove("hidden");
+      const rect = target.getBoundingClientRect();
+      const tipRect = els.floatingTooltip.getBoundingClientRect();
+      let left = rect.left + rect.width / 2 - tipRect.width / 2;
+      left = Math.max(8, Math.min(window.innerWidth - tipRect.width - 8, left));
+      let top = rect.top - tipRect.height - 8;
+      if (top < 8) top = rect.bottom + 8;
+      els.floatingTooltip.style.left = `${Math.round(left)}px`;
+      els.floatingTooltip.style.top = `${Math.round(top)}px`;
+      els.floatingTooltip.classList.add("visible");
+    }
+
+    document.addEventListener("mouseover", (e) => {
+      const target = e.target.closest("[data-tip]");
+      if (!target) {
+        if (tipAnchor) hideTooltip();
+        return;
+      }
+      if (target === tipAnchor) return;
+      hideTooltip();
+      tipAnchor = target;
+      tipTimer = setTimeout(() => showTooltipFor(target), 120);
+    });
+
+    document.addEventListener("mouseout", (e) => {
+      if (!tipAnchor) return;
+      const related = e.relatedTarget;
+      if (!related || !tipAnchor.contains(related)) {
+        hideTooltip();
+      }
+    });
+
+    document.addEventListener("mousedown", hideTooltip);
+    document.addEventListener("scroll", hideTooltip, true);
 
     // 全局快捷键
     document.addEventListener("keydown", (e) => {
