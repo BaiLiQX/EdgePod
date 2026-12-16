@@ -1,0 +1,95 @@
+# EdgePod
+
+Windows 11 轻量 **Microsoft Edge 多配置隔离启动器**（绿色便携版，复用系统原生 WebView2，非 Electron）。
+
+为多账号场景（如多个 ChatGPT Plus / Claude / Gemini / 工作与个人订阅账号）通过 `--user-data-dir` 管理互相隔离的 Edge 环境，彻底告别手动复制快捷方式和拼接启动参数。
+
+## 下载与使用（绿色免安装）
+
+前往本仓库的 [**Releases 页面**](https://github.com/BaiLiQX/EdgePod/releases) 下载最新的 `EdgePod-v*-win64-portable.zip`：
+
+1. 解压压缩包到任意目录（例如 `D:\Tools\EdgePod`）。
+2. 双击运行 `EdgePod.exe` 即可，**无需目标电脑安装 Python 或 .NET 运行时**。
+3. 配置文件自动保存在软件同级的 `data\profiles.json`，整包拷贝到其他 Windows 10/11 电脑即可沿用配置。
+
+> **系统要求**：Windows 11（已内置 WebView2），或已安装 Microsoft Edge / WebView2 Runtime 的 Windows 10 64 位系统。
+
+## 核心功能
+
+- **多配置隔离管理**：图形界面增删改、复制配置（名称、备注、独立数据目录、默认启动网址、是否启用 `--app` 应用模式），新建配置默认统一收纳在 `D:\Edge-Profiles\<独立子目录>` 下。
+- **现代 Windows 11 界面**：支持浅色 / 深色 / 跟随系统主题、卡片视图与列表视图切换、搜索与状态筛选（全部 / 运行中 / 应用模式 / 已配代理）、常用 AI 站点网址快捷填入与实时启动命令预览。
+- **一键快捷操作**：一键启动对应 Edge（支持双击卡片快速启动）、打开数据目录、生成 Windows 桌面 `.lnk` 快捷方式（兼容 OneDrive 桌面重定向）、复制完整启动命令。
+- **可选代理参数**：每个配置预留独立代理字段，留空不生效；填写如 `http://127.0.0.1:7890`、`socks5://127.0.0.1:1080` 时自动转为 `--proxy-server=...`，填写以 `--` 开头的完整参数时直接透传。
+- **运行状态监控与优雅关闭**：基于 Win32 `NtQueryInformationProcess` 精确匹配每个 `--user-data-dir` 的运行状态与窗口数；关闭时仅向对应 Edge 顶层窗口发送标准 `WM_CLOSE` 消息让浏览器正常保存数据退出，**绝不强杀进程**。
+
+## 隐私与防误删边界
+
+- **纯本地运行**：配置仅保存在本地 `data/profiles.json`，不联网、不收集数据、不读取任何 Edge 内部文件。
+- **默认仅删配置记录**：删除配置时默认不碰磁盘目录。
+- **多层防误删校验**：如主动勾选「同时将本地数据目录移入 Windows 回收站」，程序会强制校验：
+  - 目标目录严格位于受管数据根目录内（禁止磁盘根目录、系统目录、用户关键目录、Edge 默认目录及受管根目录自身）；
+  - 不包含符号链接或 Windows 目录联接（Junction）；
+  - 未与其他配置共享或嵌套；
+  - 对应 Edge 当前未在运行；
+  - 需手动输入完整配置名称二次确认，且执行时通过 `SHFileOperationW(FOF_ALLOWUNDO)` 移入回收站，可手动恢复。
+
+## 快捷键
+
+- `Ctrl+N`：新建配置
+- `Ctrl+K` / `Ctrl+F`：聚焦搜索框
+- `F5`：手动刷新运行状态
+- `Esc`：关闭当前弹窗
+- 双击配置卡片：快速启动对应 Edge
+
+## 从源码运行与打包
+
+需要 Python 3.11–3.13 与 [uv](https://docs.astral.sh/uv/)：
+
+```powershell
+# 1. 同步依赖（含 pywebview 与 pyinstaller）
+uv sync --python 3.13 --group build
+
+# 2. 运行 EdgePod
+uv run python main.py
+
+# 3. 运行测试
+uv run python -m unittest discover -s tests -v
+
+# 4. 构建绿色便携版文件夹、Release 压缩包与 SHA256SUMS.txt
+uv run --group build python scripts/build_portable.py
+```
+
+构建产物输出至 `dist/`：
+- `dist/EdgePod/` — 绿色便携文件夹
+- `dist/EdgePod-v1.0.0-win64-portable.zip` — Release 分发压缩包
+- `dist/SHA256SUMS.txt` — 压缩包 SHA-256 校验值
+
+> 如需无依赖的经典 `tkinter` 界面，可运行 `python main.py --tk`。
+
+## 项目结构
+
+```text
+EdgePod/
+├── launcher_entry.py          # PyInstaller 独立 exe 入口
+├── main.py / app.pyw          # 源码启动入口
+├── pyproject.toml             # 项目与依赖配置（uv）
+├── assets/app.ico             # 多分辨率应用图标
+├── scripts/
+│   ├── make_icon.py           # 生成 assets/app.ico
+│   └── build_portable.py      # 一键打包绿色版与 Release 压缩包
+├── edgepod/
+│   ├── models.py              # 数据模型、命名规范与输入校验
+│   ├── storage.py             # 本地 JSON 原子读写与便携路径解析
+│   ├── edge_args.py           # Edge 路径探测与参数/代理拼接
+│   ├── safety.py              # 本地目录删除防误删安全校验
+│   ├── win_process.py         # Win32 进程探测、优雅关闭与回收站删除
+│   ├── shortcut.py            # 桌面路径解析与 .lnk 快捷方式生成
+│   ├── web_api.py             # WebView2 前端与 Python 核心桥接层
+│   ├── gui.py                 # 兼容保留的经典 tkinter 界面
+│   └── web/                   # 现代 Windows 11 Fluent 前端（HTML/CSS/JS）
+└── tests/                     # 单元、安全、Web API 与集成测试
+```
+
+## License
+
+[MIT](LICENSE)

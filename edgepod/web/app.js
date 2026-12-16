@@ -1,0 +1,904 @@
+(function () {
+  "use strict";
+
+  const state = {
+    data: null,
+    filter: "all",
+    search: "",
+    viewMode: localStorage.getItem("edgepod_view") || "cards",
+    refreshTimer: null,
+    refreshInFlight: false,
+    editingProfile: null,
+    dirManuallyEdited: false,
+    dirUnlocked: true,
+    deleteTarget: null,
+    deleteSafety: null,
+  };
+
+  const els = {
+    versionPill: document.getElementById("versionPill"),
+    rootPathText: document.getElementById("rootPathText"),
+    edgeStatusText: document.getElementById("edgeStatusText"),
+    bannerWarning: document.getElementById("bannerWarning"),
+    searchInput: document.getElementById("searchInput"),
+    clearSearchBtn: document.getElementById("clearSearchBtn"),
+    refreshBtn: document.getElementById("refreshBtn"),
+    themeBtn: document.getElementById("themeBtn"),
+    settingsBtn: document.getElementById("settingsBtn"),
+    addBtn: document.getElementById("addBtn"),
+    emptyAddBtn: document.getElementById("emptyAddBtn"),
+    filterPills: document.getElementById("filterPills"),
+    countAll: document.getElementById("countAll"),
+    countRunning: document.getElementById("countRunning"),
+    countApp: document.getElementById("countApp"),
+    countProxy: document.getElementById("countProxy"),
+    viewCardsBtn: document.getElementById("viewCardsBtn"),
+    viewListBtn: document.getElementById("viewListBtn"),
+    profilesContainer: document.getElementById("profilesContainer"),
+    emptyState: document.getElementById("emptyState"),
+    emptyTitle: document.getElementById("emptyTitle"),
+    emptyDesc: document.getElementById("emptyDesc"),
+    statusText: document.getElementById("statusText"),
+    toastStack: document.getElementById("toastStack"),
+
+    // 新建/编辑弹窗
+    profileModal: document.getElementById("profileModal"),
+    profileModalTitle: document.getElementById("profileModalTitle"),
+    profileForm: document.getElementById("profileForm"),
+    fieldId: document.getElementById("fieldId"),
+    fieldName: document.getElementById("fieldName"),
+    fieldUrl: document.getElementById("fieldUrl"),
+    fieldAppMode: document.getElementById("fieldAppMode"),
+    fieldDataDir: document.getElementById("fieldDataDir"),
+    fieldProxy: document.getElementById("fieldProxy"),
+    fieldNotes: document.getElementById("fieldNotes"),
+    unlockDirBtn: document.getElementById("unlockDirBtn"),
+    browseDirBtn: document.getElementById("browseDirBtn"),
+    dirHint: document.getElementById("dirHint"),
+    presetChips: document.getElementById("presetChips"),
+    commandPreviewBox: document.getElementById("commandPreviewBox"),
+    copyPreviewBtn: document.getElementById("copyPreviewBtn"),
+    profileFormErrors: document.getElementById("profileFormErrors"),
+
+    // 删除弹窗
+    deleteModal: document.getElementById("deleteModal"),
+    deleteProfileName: document.getElementById("deleteProfileName"),
+    deleteTargetPath: document.getElementById("deleteTargetPath"),
+    deleteDirCheckboxRow: document.getElementById("deleteDirCheckboxRow"),
+    deleteDirCheckbox: document.getElementById("deleteDirCheckbox"),
+    deleteSafetyMsg: document.getElementById("deleteSafetyMsg"),
+    deleteConfirmBox: document.getElementById("deleteConfirmBox"),
+    deleteConfirmExpected: document.getElementById("deleteConfirmExpected"),
+    deleteConfirmInput: document.getElementById("deleteConfirmInput"),
+    confirmDeleteBtn: document.getElementById("confirmDeleteBtn"),
+
+    // 设置弹窗
+    settingsModal: document.getElementById("settingsModal"),
+    settingsForm: document.getElementById("settingsForm"),
+    setRootDir: document.getElementById("setRootDir"),
+    setEdgeExe: document.getElementById("setEdgeExe"),
+    setRefreshSec: document.getElementById("setRefreshSec"),
+    setTheme: document.getElementById("setTheme"),
+    setConfigPath: document.getElementById("setConfigPath"),
+    detectedEdgeHint: document.getElementById("detectedEdgeHint"),
+    browseRootBtn: document.getElementById("browseRootBtn"),
+    browseEdgeBtn: document.getElementById("browseEdgeBtn"),
+    openConfigDirBtn: document.getElementById("openConfigDirBtn"),
+    settingsErrors: document.getElementById("settingsErrors"),
+  };
+
+  function api() {
+    return window.pywebview && window.pywebview.api;
+  }
+
+  function escapeHtml(text) {
+    return String(text || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(message, type = "info", duration = 3200) {
+    const node = document.createElement("div");
+    node.className = `toast ${type}`;
+    node.textContent = message;
+    els.toastStack.appendChild(node);
+    setTimeout(() => {
+      node.style.opacity = "0";
+      node.style.transition = "opacity 0.2s";
+      setTimeout(() => node.remove(), 220);
+    }, duration);
+  }
+
+  function setStatus(message) {
+    els.statusText.textContent = message;
+  }
+
+  // ---- 主题管理 ----
+  const systemDarkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function applyTheme(themePref) {
+    const pref = themePref || "system";
+    const resolved = pref === "system" ? (systemDarkMedia.matches ? "dark" : "light") : pref;
+    document.documentElement.setAttribute("data-theme", resolved);
+
+    const labels = { system: "跟随系统", light: "浅色", dark: "深色" };
+    els.themeBtn.title = `当前主题：${labels[pref] || "跟随系统"}（点击切换）`;
+  }
+
+  systemDarkMedia.addEventListener("change", () => {
+    const pref = state.data?.settings?.theme || "system";
+    if (pref === "system") applyTheme("system");
+  });
+
+  async function cycleTheme() {
+    const current = state.data?.settings?.theme || "system";
+    const order = ["system", "light", "dark"];
+    const next = order[(order.indexOf(current) + 1) % order.length];
+    if (state.data?.settings) state.data.settings.theme = next;
+    applyTheme(next);
+    const names = { system: "跟随系统", light: "浅色模式", dark: "深色模式" };
+    showToast(`已切换为${names[next]}`, "info", 1800);
+    await api().set_theme(next);
+  }
+
+  // ---- 数据加载与渲染 ----
+  async function loadFullState() {
+    const res = await api().get_state();
+    state.data = res;
+    applyTheme(res.settings.theme);
+    renderAll();
+    restartAutoRefresh();
+  }
+
+  function restartAutoRefresh() {
+    if (state.refreshTimer) {
+      clearInterval(state.refreshTimer);
+      state.refreshTimer = null;
+    }
+    const sec = Number(state.data?.settings?.auto_refresh_seconds ?? 3);
+    if (sec > 0) {
+      state.refreshTimer = setInterval(() => refreshStatuses(false), sec * 1000);
+    }
+  }
+
+  async function refreshStatuses(manual = false) {
+    if (!api() || state.refreshInFlight || !state.data) return;
+    state.refreshInFlight = true;
+    if (manual) els.refreshBtn.classList.add("spinning");
+    try {
+      const res = await api().refresh_statuses();
+      if (res && res.ok && res.statuses && state.data) {
+        for (const prof of state.data.profiles) {
+          if (res.statuses[prof.id]) {
+            prof.runtime = res.statuses[prof.id];
+          }
+        }
+        renderCountsAndList();
+        if (manual) {
+          const running = state.data.profiles.filter((p) => p.runtime?.running).length;
+          setStatus(`状态已刷新：当前 ${running} 个配置运行中`);
+          showToast(`状态已刷新（${running} 个运行中）`, "info", 1800);
+        }
+      }
+    } finally {
+      state.refreshInFlight = false;
+      els.refreshBtn.classList.remove("spinning");
+    }
+  }
+
+  function renderAll() {
+    if (!state.data) return;
+    const d = state.data;
+    els.versionPill.textContent = `v${d.version}`;
+    els.rootPathText.textContent = d.settings.profiles_root;
+
+    if (d.edge_exe) {
+      els.edgeStatusText.textContent = "Edge 已就绪";
+      els.edgeStatusText.style.color = "";
+    } else {
+      els.edgeStatusText.textContent = "未检测到 Edge（请前往设置指定）";
+      els.edgeStatusText.style.color = "var(--danger)";
+    }
+
+    const warnings = [];
+    if (d.load_warning) warnings.push(d.load_warning);
+    if (!d.edge_exe) warnings.push("未自动检测到 Microsoft Edge 可执行文件，请点击右上角「设置」手动指定 msedge.exe 路径。");
+    if (warnings.length) {
+      els.bannerWarning.textContent = warnings.join("  |  ");
+      els.bannerWarning.classList.remove("hidden");
+    } else {
+      els.bannerWarning.classList.add("hidden");
+    }
+
+    updateViewButtons();
+    renderCountsAndList();
+  }
+
+  function updateViewButtons() {
+    const isList = state.viewMode === "list";
+    els.viewCardsBtn.classList.toggle("active", !isList);
+    els.viewListBtn.classList.toggle("active", isList);
+    els.profilesContainer.classList.toggle("list-view", isList);
+  }
+
+  function getFilteredProfiles() {
+    const profiles = state.data?.profiles || [];
+    const kw = state.search.trim().toLowerCase();
+    return profiles.filter((p) => {
+      if (state.filter === "running" && !p.runtime?.running) return false;
+      if (state.filter === "app" && !p.app_mode) return false;
+      if (state.filter === "proxy" && !p.proxy) return false;
+      if (kw) {
+        const blob = `${p.name}\n${p.notes}\n${p.startup_url}\n${p.proxy}\n${p.data_dir}`.toLowerCase();
+        if (!blob.includes(kw)) return false;
+      }
+      return true;
+    });
+  }
+
+  function statusBadgeHtml(rt) {
+    if (rt?.running && rt.window_count > 0) {
+      return `<span class="status-badge running"><span class="status-dot"></span>${escapeHtml(rt.label)}</span>`;
+    }
+    if (rt?.running) {
+      return `<span class="status-badge background"><span class="status-dot"></span>${escapeHtml(rt.label)}</span>`;
+    }
+    return `<span class="status-badge stopped"><span class="status-dot"></span>未运行</span>`;
+  }
+
+  function renderProfileCard(p) {
+    const rt = p.runtime || {};
+    const running = Boolean(rt.running);
+    const modeTag = p.app_mode
+      ? `<span class="tag tag-accent">--app 应用模式</span>`
+      : `<span class="tag">常规窗口</span>`;
+    const proxyTag = p.proxy
+      ? `<span class="tag tag-proxy" title="${escapeHtml(p.proxy)}">代理: ${escapeHtml(p.proxy)}</span>`
+      : "";
+    const dirBadge = rt.dir_exists ? "" : `<span class="tag">待创建目录</span>`;
+
+    const closeBtn = running
+      ? `<button class="btn btn-warn-soft btn-sm" data-action="close" data-id="${p.id}" title="发送 WM_CLOSE 正常关闭窗口，不强杀">正常关闭</button>`
+      : "";
+
+    if (state.viewMode === "list") {
+      return `
+        <article class="profile-card ${running ? "is-running" : ""}" data-card-id="${p.id}">
+          <div class="list-main">
+            ${statusBadgeHtml(rt)}
+            <div class="list-info">
+              <div class="list-top">
+                <span class="card-title">${escapeHtml(p.name)}</span>
+                ${modeTag}
+                ${proxyTag}
+                ${dirBadge}
+              </div>
+              <div class="list-sub">
+                ${escapeHtml(p.startup_url || "Edge 默认页")}
+                ${p.notes ? ` · ${escapeHtml(p.notes)}` : ""}
+                · <span class="mono">${escapeHtml(p.data_dir)}</span>
+              </div>
+            </div>
+          </div>
+          <div class="card-actions-right">
+            <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">启动</button>
+            ${closeBtn}
+            ${renderIconActionButtons(p.id)}
+          </div>
+        </article>
+      `;
+    }
+
+    return `
+      <article class="profile-card ${running ? "is-running" : ""}" data-card-id="${p.id}">
+        <div class="card-head">
+          <div class="card-title-wrap">
+            <h3 class="card-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+            <div class="card-notes" title="${escapeHtml(p.notes || "")}">${escapeHtml(p.notes || "暂无备注")}</div>
+          </div>
+          ${statusBadgeHtml(rt)}
+        </div>
+
+        <div class="card-tags">
+          ${modeTag}
+          ${proxyTag}
+          ${dirBadge}
+        </div>
+
+        <div class="card-meta">
+          <div class="meta-row">
+            <span class="meta-label">网址</span>
+            <span class="meta-value" title="${escapeHtml(p.startup_url || "Edge 默认页")}">${escapeHtml(p.startup_url || "Edge 默认页")}</span>
+          </div>
+          <div class="meta-row">
+            <span class="meta-label">目录</span>
+            <span class="meta-value mono" title="${escapeHtml(p.data_dir)}">${escapeHtml(p.data_dir)}</span>
+          </div>
+        </div>
+
+        <div class="card-actions">
+          <div class="card-actions-left">
+            <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">
+              <svg class="icon-xs" viewBox="0 0 20 20" fill="currentColor"><path d="M6.5 4.2a1 1 0 0 1 1.52-.85l8.4 5.8a1 1 0 0 1 0 1.7l-8.4 5.8A1 1 0 0 1 6.5 15.8V4.2Z"/></svg>
+              <span>${running ? "打开/新建" : "启动 Edge"}</span>
+            </button>
+            ${closeBtn}
+          </div>
+          <div class="card-actions-right">
+            ${renderIconActionButtons(p.id)}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function renderIconActionButtons(id) {
+    return `
+      <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" title="打开数据目录">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M2.8 6.2A1.8 1.8 0 0 1 4.6 4.4h3.5l1.7 1.8h5.6a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2Z" />
+        </svg>
+      </button>
+      <button class="btn btn-ghost btn-icon-sm" data-action="shortcut" data-id="${id}" title="生成桌面快捷方式">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M11 4h5v5M16 4l-7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M15 11.5v3.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5.3 5h3.2" stroke-linecap="round" />
+        </svg>
+      </button>
+      <button class="btn btn-ghost btn-icon-sm" data-action="copy-cmd" data-id="${id}" title="复制启动命令">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <rect x="7" y="7" width="9.5" height="9.5" rx="2" />
+          <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
+        </svg>
+      </button>
+      <button class="btn btn-ghost btn-icon-sm" data-action="edit" data-id="${id}" title="编辑配置">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M13.6 3.7a1.8 1.8 0 0 1 2.55 2.55l-8.4 8.4-3.45.9.9-3.45 8.4-8.4Z" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <button class="btn btn-ghost btn-icon-sm" data-action="duplicate" data-id="${id}" title="复制一份配置（分配新目录）">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <rect x="4" y="4" width="8.5" height="8.5" rx="1.8" />
+          <path d="M10.5 16h3.7a1.8 1.8 0 0 0 1.8-1.8v-3.7M13.5 13.5v-3M12 12h3" stroke-linecap="round" />
+        </svg>
+      </button>
+      <button class="btn btn-ghost btn-icon-sm" data-action="delete" data-id="${id}" title="删除配置">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+          <path d="M4.5 6h11M8 6V4.5A1 1 0 0 1 9 3.5h2a1 1 0 0 1 1 1V6m-6.2 0 .6 9.2a1.5 1.5 0 0 0 1.5 1.3h4.2a1.5 1.5 0 0 0 1.5-1.3L14.2 6" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    `;
+  }
+
+  function renderCountsAndList() {
+    const profiles = state.data?.profiles || [];
+    els.countAll.textContent = String(profiles.length);
+    els.countRunning.textContent = String(profiles.filter((p) => p.runtime?.running).length);
+    els.countApp.textContent = String(profiles.filter((p) => p.app_mode).length);
+    els.countProxy.textContent = String(profiles.filter((p) => Boolean(p.proxy)).length);
+
+    const filtered = getFilteredProfiles();
+    if (filtered.length === 0) {
+      els.profilesContainer.innerHTML = "";
+      els.emptyState.classList.remove("hidden");
+      if (profiles.length === 0) {
+        els.emptyTitle.textContent = "还没有 Edge 隔离配置";
+        els.emptyDesc.textContent = "为不同的 AI 订阅账号（如 ChatGPT Plus 主号、Claude Pro、Gemini）建立相互隔离的浏览器环境，一键启动、互不串号。";
+        els.emptyAddBtn.classList.remove("hidden");
+      } else {
+        els.emptyTitle.textContent = "没有匹配的配置";
+        els.emptyDesc.textContent = "尝试清空搜索关键字或切换上方筛选条件。";
+        els.emptyAddBtn.classList.add("hidden");
+      }
+      return;
+    }
+
+    els.emptyState.classList.add("hidden");
+    els.profilesContainer.innerHTML = filtered.map(renderProfileCard).join("");
+  }
+
+  // ---- 卡片操作 ----
+  function findProfile(id) {
+    return (state.data?.profiles || []).find((p) => p.id === id) || null;
+  }
+
+  async function handleCardAction(action, id) {
+    const prof = findProfile(id);
+    if (!prof) return;
+
+    if (action === "launch") {
+      const res = await api().launch_profile(id);
+      if (res.ok) {
+        showToast(res.message, "success");
+        setStatus(res.message);
+        setTimeout(() => refreshStatuses(false), 900);
+      } else {
+        showToast(res.message, "error", 4500);
+      }
+      return;
+    }
+
+    if (action === "close") {
+      const res = await api().close_profile(id);
+      setStatus(res.message);
+      if (res.status === "no_window") {
+        showToast(res.message, "warn", 5200);
+        await refreshStatuses(false);
+        return;
+      }
+      if (res.status === "not_running") {
+        showToast(res.message, "info");
+        await refreshStatuses(false);
+        return;
+      }
+      showToast(res.message, "info", 2600);
+      pollGracefulExit(id, prof.name, 10);
+      return;
+    }
+
+    if (action === "open-dir") {
+      const res = await api().open_profile_dir(id);
+      showToast(res.message, res.ok ? "success" : "error");
+      if (res.ok) setTimeout(() => refreshStatuses(false), 300);
+      return;
+    }
+
+    if (action === "shortcut") {
+      const res = await api().create_shortcut(id);
+      showToast(res.message, res.ok ? "success" : "error", 4000);
+      if (res.ok) setStatus(res.message);
+      return;
+    }
+
+    if (action === "copy-cmd") {
+      const res = await api().copy_to_clipboard(prof.command_preview || "");
+      showToast(res.ok ? `已复制「${prof.name}」启动命令` : res.message, res.ok ? "success" : "error");
+      return;
+    }
+
+    if (action === "edit") {
+      openProfileModal(prof);
+      return;
+    }
+
+    if (action === "duplicate") {
+      const res = await api().duplicate_profile(id);
+      if (res.ok) {
+        state.data = res.state;
+        renderAll();
+        showToast(res.message, "success");
+      } else {
+        showToast(res.message, "error");
+      }
+      return;
+    }
+
+    if (action === "delete") {
+      await openDeleteModal(prof);
+    }
+  }
+
+  function pollGracefulExit(id, name, left) {
+    setTimeout(async () => {
+      await refreshStatuses(false);
+      const prof = findProfile(id);
+      if (!prof || !prof.runtime?.running) {
+        showToast(`配置「${name}」已正常关闭`, "success");
+        setStatus(`配置「${name}」已正常关闭`);
+        return;
+      }
+      if (left > 1) {
+        pollGracefulExit(id, name, left - 1);
+      } else {
+        const msg = `已向「${name}」发送正常关闭请求，但 Edge 仍在运行（可能有未保存提示或后台扩展运行，未执行强杀）`;
+        showToast(msg, "warn", 5500);
+        setStatus(msg);
+      }
+    }, 500);
+  }
+
+  // ---- 新建 / 编辑配置弹窗 ----
+  async function openProfileModal(editing = null) {
+    state.editingProfile = editing;
+    state.dirManuallyEdited = Boolean(editing);
+    state.dirUnlocked = !editing;
+
+    els.profileFormErrors.classList.add("hidden");
+    els.profileFormErrors.textContent = "";
+
+    if (editing) {
+      els.profileModalTitle.textContent = "编辑配置";
+      els.fieldId.value = editing.id;
+      els.fieldName.value = editing.name;
+      els.fieldUrl.value = editing.startup_url || "";
+      els.fieldAppMode.checked = Boolean(editing.app_mode);
+      els.fieldDataDir.value = editing.data_dir;
+      els.fieldDataDir.readOnly = true;
+      els.browseDirBtn.disabled = true;
+      els.unlockDirBtn.classList.remove("hidden");
+      els.dirHint.textContent = "已锁定路径以防误改导致找不到原登录态；如需更改请点右上角「解锁修改路径」（不会自动迁移原文件）。";
+      els.fieldProxy.value = editing.proxy || "";
+      els.fieldNotes.value = editing.notes || "";
+    } else {
+      els.profileModalTitle.textContent = "新建 Edge 配置";
+      els.fieldId.value = "";
+      els.fieldName.value = "";
+      els.fieldUrl.value = "";
+      els.fieldAppMode.checked = false;
+      els.fieldDataDir.readOnly = false;
+      els.browseDirBtn.disabled = false;
+      els.unlockDirBtn.classList.add("hidden");
+      els.dirHint.textContent = `默认创建在 ${state.data?.settings?.profiles_root || "D:\\Edge-Profiles"} 下，随配置名称自动生成独立子目录。`;
+      els.fieldProxy.value = "";
+      els.fieldNotes.value = "";
+      const suggested = await api().suggest_dir("", "");
+      els.fieldDataDir.value = suggested.data_dir || "";
+    }
+
+    els.profileModal.classList.remove("hidden");
+    await updateCommandPreview();
+    els.fieldName.focus();
+  }
+
+  let previewDebounce = null;
+  function schedulePreviewUpdate() {
+    clearTimeout(previewDebounce);
+    previewDebounce = setTimeout(updateCommandPreview, 80);
+  }
+
+  async function updateCommandPreview() {
+    if (!api()) return;
+    const res = await api().preview_command({
+      name: els.fieldName.value,
+      data_dir: els.fieldDataDir.value,
+      startup_url: els.fieldUrl.value,
+      app_mode: els.fieldAppMode.checked,
+      proxy: els.fieldProxy.value,
+      notes: els.fieldNotes.value,
+    });
+    if (res && res.ok) {
+      els.commandPreviewBox.textContent = res.command;
+    }
+  }
+
+  let suggestDebounce = null;
+  function onProfileNameInput() {
+    if (!state.editingProfile && !state.dirManuallyEdited) {
+      clearTimeout(suggestDebounce);
+      suggestDebounce = setTimeout(async () => {
+        const res = await api().suggest_dir(els.fieldName.value, "");
+        if (!state.dirManuallyEdited && res?.ok) {
+          els.fieldDataDir.value = res.data_dir;
+          await updateCommandPreview();
+        }
+      }, 90);
+    }
+    schedulePreviewUpdate();
+  }
+
+  async function onSubmitProfileForm(event) {
+    event.preventDefault();
+    const payload = {
+      id: els.fieldId.value.trim(),
+      name: els.fieldName.value.trim(),
+      data_dir: els.fieldDataDir.value.trim(),
+      startup_url: els.fieldUrl.value.trim(),
+      app_mode: els.fieldAppMode.checked,
+      proxy: els.fieldProxy.value.trim(),
+      notes: els.fieldNotes.value.trim(),
+    };
+    const res = await api().save_profile(payload);
+    if (!res.ok) {
+      els.profileFormErrors.textContent = (res.errors || [res.message || "保存失败"]).join("\n");
+      els.profileFormErrors.classList.remove("hidden");
+      return;
+    }
+    state.data = res.state;
+    closeModal("profileModal");
+    renderAll();
+    showToast(res.message, "success");
+    setStatus(res.message);
+  }
+
+  // ---- 安全删除弹窗 ----
+  async function openDeleteModal(prof) {
+    state.deleteTarget = prof;
+    const safety = await api().check_delete_safety(prof.id);
+    if (!safety || !safety.ok) {
+      showToast(safety?.message || "无法校验删除目录", "error");
+      return;
+    }
+    state.deleteSafety = safety;
+
+    els.deleteProfileName.textContent = `「${prof.name}」`;
+    els.deleteTargetPath.textContent = safety.normalized_target || prof.data_dir;
+    els.deleteDirCheckbox.checked = false;
+    els.deleteConfirmInput.value = "";
+    els.deleteConfirmExpected.textContent = `「${prof.name}」`;
+    els.deleteConfirmBox.classList.add("hidden");
+
+    if (safety.allowed) {
+      els.deleteDirCheckbox.disabled = false;
+      els.deleteDirCheckboxRow.classList.remove("disabled");
+      const countText = safety.truncated_scan
+        ? `超过 ${safety.file_count} 个文件`
+        : `约 ${safety.file_count} 个文件`;
+      els.deleteSafetyMsg.textContent = `安全校验通过（${countText}，大小 ${safety.size_text}）。勾选后将移入 Windows 回收站，可手动恢复。`;
+      els.deleteSafetyMsg.className = "safety-msg ok";
+    } else {
+      els.deleteDirCheckbox.disabled = true;
+      els.deleteDirCheckboxRow.classList.add("disabled");
+      els.deleteSafetyMsg.textContent = `安全提示：${safety.reason}`;
+      els.deleteSafetyMsg.className = safety.exists ? "safety-msg warn" : "safety-msg";
+    }
+
+    syncDeleteConfirmButton();
+    els.deleteModal.classList.remove("hidden");
+  }
+
+  function syncDeleteConfirmButton() {
+    const wantDir = els.deleteDirCheckbox.checked;
+    if (!wantDir) {
+      els.deleteConfirmBox.classList.add("hidden");
+      els.confirmDeleteBtn.textContent = "仅删除配置记录";
+      els.confirmDeleteBtn.disabled = false;
+      return;
+    }
+    els.deleteConfirmBox.classList.remove("hidden");
+    els.confirmDeleteBtn.textContent = "删除配置并移入回收站";
+    const expected = state.deleteTarget?.name || "";
+    els.confirmDeleteBtn.disabled = els.deleteConfirmInput.value.trim() !== expected;
+  }
+
+  async function onConfirmDelete() {
+    if (!state.deleteTarget) return;
+    const wantDir = els.deleteDirCheckbox.checked;
+    const confirmName = els.deleteConfirmInput.value.trim();
+
+    els.confirmDeleteBtn.disabled = true;
+    try {
+      const res = await api().delete_profile(state.deleteTarget.id, wantDir, confirmName);
+      if (!res.ok) {
+        showToast(res.message, "error", 5000);
+        syncDeleteConfirmButton();
+        return;
+      }
+      state.data = res.state;
+      closeModal("deleteModal");
+      renderAll();
+      showToast(res.message, "success", 4000);
+      setStatus(res.message);
+    } finally {
+      syncDeleteConfirmButton();
+    }
+  }
+
+  // ---- 设置弹窗 ----
+  function openSettingsModal() {
+    if (!state.data) return;
+    const s = state.data.settings;
+    els.setRootDir.value = s.profiles_root;
+    els.setEdgeExe.value = s.edge_exe || "";
+    els.setRefreshSec.value = String(s.auto_refresh_seconds ?? 3);
+    els.setTheme.value = s.theme || "system";
+    els.setConfigPath.value = state.data.config_path || "";
+    els.detectedEdgeHint.textContent = state.data.detected_edge
+      ? `自动探测结果：${state.data.detected_edge}`
+      : "当前未自动探测到 msedge.exe，请点击右侧「浏览…」手动指定。";
+    els.settingsErrors.classList.add("hidden");
+    els.settingsErrors.textContent = "";
+    els.settingsModal.classList.remove("hidden");
+  }
+
+  async function onSubmitSettingsForm(event) {
+    event.preventDefault();
+    const res = await api().save_settings({
+      profiles_root: els.setRootDir.value.trim(),
+      edge_exe: els.setEdgeExe.value.trim(),
+      auto_refresh_seconds: Number(els.setRefreshSec.value),
+      theme: els.setTheme.value,
+    });
+    if (!res.ok) {
+      els.settingsErrors.textContent = (res.errors || [res.message || "保存失败"]).join("\n");
+      els.settingsErrors.classList.remove("hidden");
+      return;
+    }
+    state.data = res.state;
+    applyTheme(state.data.settings.theme);
+    closeModal("settingsModal");
+    renderAll();
+    restartAutoRefresh();
+    showToast(res.message, "success");
+    setStatus(res.message);
+  }
+
+  function closeModal(modalId) {
+    document.getElementById(modalId)?.classList.add("hidden");
+  }
+
+  function closeAnyOpenModal() {
+    for (const id of ["profileModal", "deleteModal", "settingsModal"]) {
+      const m = document.getElementById(id);
+      if (m && !m.classList.contains("hidden")) {
+        m.classList.add("hidden");
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ---- 事件绑定 ----
+  function bindEvents() {
+    els.addBtn.addEventListener("click", () => openProfileModal(null));
+    els.emptyAddBtn.addEventListener("click", () => openProfileModal(null));
+    els.settingsBtn.addEventListener("click", openSettingsModal);
+    els.refreshBtn.addEventListener("click", () => refreshStatuses(true));
+    els.themeBtn.addEventListener("click", cycleTheme);
+
+    els.searchInput.addEventListener("input", () => {
+      state.search = els.searchInput.value;
+      els.clearSearchBtn.classList.toggle("hidden", !state.search);
+      renderCountsAndList();
+    });
+
+    els.clearSearchBtn.addEventListener("click", () => {
+      els.searchInput.value = "";
+      state.search = "";
+      els.clearSearchBtn.classList.add("hidden");
+      renderCountsAndList();
+      els.searchInput.focus();
+    });
+
+    els.filterPills.addEventListener("click", (e) => {
+      const btn = e.target.closest(".pill");
+      if (!btn) return;
+      state.filter = btn.dataset.filter;
+      for (const pill of els.filterPills.querySelectorAll(".pill")) {
+        pill.classList.toggle("active", pill === btn);
+      }
+      renderCountsAndList();
+    });
+
+    els.viewCardsBtn.addEventListener("click", () => {
+      state.viewMode = "cards";
+      localStorage.setItem("edgepod_view", "cards");
+      updateViewButtons();
+      renderCountsAndList();
+    });
+
+    els.viewListBtn.addEventListener("click", () => {
+      state.viewMode = "list";
+      localStorage.setItem("edgepod_view", "list");
+      updateViewButtons();
+      renderCountsAndList();
+    });
+
+    els.profilesContainer.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-action]");
+      if (!btn) return;
+      handleCardAction(btn.dataset.action, btn.dataset.id);
+    });
+
+    els.profilesContainer.addEventListener("dblclick", (e) => {
+      if (e.target.closest("button")) return;
+      const card = e.target.closest("[data-card-id]");
+      if (card) handleCardAction("launch", card.dataset.cardId);
+    });
+
+    // 关闭弹窗按钮与遮罩点击
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
+    });
+    for (const modalEl of [els.profileModal, els.deleteModal, els.settingsModal]) {
+      modalEl.addEventListener("click", (e) => {
+        if (e.target === modalEl) modalEl.classList.add("hidden");
+      });
+    }
+
+    // 新建/编辑表单联动
+    els.fieldName.addEventListener("input", onProfileNameInput);
+    els.fieldUrl.addEventListener("input", schedulePreviewUpdate);
+    els.fieldAppMode.addEventListener("change", schedulePreviewUpdate);
+    els.fieldProxy.addEventListener("input", schedulePreviewUpdate);
+    els.fieldDataDir.addEventListener("input", () => {
+      if (state.dirUnlocked) state.dirManuallyEdited = true;
+      schedulePreviewUpdate();
+    });
+
+    els.presetChips.addEventListener("click", (e) => {
+      const chip = e.target.closest(".chip");
+      if (!chip) return;
+      els.fieldUrl.value = chip.dataset.url;
+      if (!els.fieldName.value.trim() && !state.editingProfile) {
+        els.fieldName.value = chip.dataset.name;
+        onProfileNameInput();
+      } else {
+        schedulePreviewUpdate();
+      }
+    });
+
+    els.unlockDirBtn.addEventListener("click", () => {
+      state.dirUnlocked = true;
+      state.dirManuallyEdited = true;
+      els.fieldDataDir.readOnly = false;
+      els.browseDirBtn.disabled = false;
+      els.unlockDirBtn.classList.add("hidden");
+      els.fieldDataDir.focus();
+    });
+
+    els.browseDirBtn.addEventListener("click", async () => {
+      const res = await api().pick_directory(els.fieldDataDir.value);
+      if (res?.ok && res.path) {
+        state.dirManuallyEdited = true;
+        els.fieldDataDir.value = res.path;
+        schedulePreviewUpdate();
+      }
+    });
+
+    els.copyPreviewBtn.addEventListener("click", async () => {
+      const res = await api().copy_to_clipboard(els.commandPreviewBox.textContent || "");
+      showToast(res.ok ? "启动命令已复制到剪贴板" : res.message, res.ok ? "success" : "error");
+    });
+
+    els.profileForm.addEventListener("submit", onSubmitProfileForm);
+
+    // 删除确认联动
+    els.deleteDirCheckbox.addEventListener("change", () => {
+      syncDeleteConfirmButton();
+      if (els.deleteDirCheckbox.checked) {
+        els.deleteConfirmInput.focus();
+      }
+    });
+    els.deleteConfirmInput.addEventListener("input", syncDeleteConfirmButton);
+    els.confirmDeleteBtn.addEventListener("click", onConfirmDelete);
+
+    // 设置表单
+    els.browseRootBtn.addEventListener("click", async () => {
+      const res = await api().pick_directory(els.setRootDir.value);
+      if (res?.ok && res.path) els.setRootDir.value = res.path;
+    });
+    els.browseEdgeBtn.addEventListener("click", async () => {
+      const res = await api().pick_edge_exe();
+      if (res?.ok && res.path) els.setEdgeExe.value = res.path;
+    });
+    els.openConfigDirBtn.addEventListener("click", async () => {
+      const res = await api().open_config_dir();
+      if (!res.ok) showToast(res.message, "error");
+    });
+    els.settingsForm.addEventListener("submit", onSubmitSettingsForm);
+
+    // 全局快捷键
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeAnyOpenModal();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        openProfileModal(null);
+      } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "f")) {
+        e.preventDefault();
+        els.searchInput.focus();
+        els.searchInput.select();
+      } else if (e.key === "F5") {
+        e.preventDefault();
+        refreshStatuses(true);
+      }
+    });
+  }
+
+  function boot() {
+    applyTheme("system");
+    bindEvents();
+    if (api()) {
+      loadFullState();
+    } else {
+      window.addEventListener("pywebviewready", () => loadFullState(), { once: true });
+    }
+  }
+
+  boot();
+})();

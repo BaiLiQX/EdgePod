@@ -1,0 +1,15 @@
+[project]
+name = "edgepod"
+version = "1.0.0"
+description = "EdgePod — Windows 11 轻量 Edge 多配置隔离启动器"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "pywebview>=6.0",
+]
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.10",
+]
