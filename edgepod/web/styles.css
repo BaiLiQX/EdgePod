@@ -1395,18 +1395,201 @@ code {
   margin-top: 4px;
 }
 
-/* 当前生效 Codex 额度状态条 */
-.codex-quota-strip {
+/* 当前 Codex 账号图形化主台 */
+.codex-dashboard {
+  margin: 12px 22px 2px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.dashboard-expanded {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 14px 18px;
+  background: linear-gradient(135deg, var(--bg-surface) 0%, var(--bg-subtle) 100%);
+  flex-wrap: wrap;
+}
+
+.dashboard-left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 215px;
+  flex: 1 1 220px;
+}
+
+.dashboard-top-tags {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.dashboard-updated {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.dashboard-account-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dashboard-profile-name {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.dashboard-account-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dashboard-desktop-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.dashboard-gauges {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+}
+
+.gauge-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px 9px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  min-width: 230px;
+  box-shadow: var(--shadow-sm);
+}
+
+.gauge-ring-wrap {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+}
+
+.gauge-svg {
+  width: 64px;
+  height: 64px;
+  transform: rotate(-90deg);
+}
+
+.gauge-track {
+  fill: none;
+  stroke: var(--bg-subtle);
+  stroke-width: 6.5;
+}
+
+.gauge-progress {
+  fill: none;
+  stroke: var(--success);
+  stroke-width: 6.5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.45s cubic-bezier(0.22, 1, 0.36, 1), stroke 0.2s ease;
+}
+
+.gauge-progress.mid {
+  stroke: var(--warn);
+}
+
+.gauge-progress.low {
+  stroke: var(--danger);
+}
+
+.gauge-progress.empty {
+  stroke: var(--border-strong);
+}
+
+.gauge-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.05;
+}
+
+.gauge-pct {
+  font-size: 15px;
+  font-weight: 750;
+  color: var(--text-primary);
+}
+
+.gauge-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.gauge-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.gauge-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.gauge-reset {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.gauge-reset.expired {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.gauge-exact {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.dashboard-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  align-self: stretch;
+  flex-shrink: 0;
+}
+
+.dashboard-collapsed {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin: 10px 22px 0;
-  padding: 9px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-sm);
+  padding: 8px 14px;
   flex-wrap: wrap;
 }
 
@@ -1597,38 +1780,6 @@ code {
 .quota-inline-pill.low {
   background: var(--danger-soft);
   color: var(--danger);
-}
-
-.usage-guide-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-subtle);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
-.usage-textarea {
-  width: 100%;
-  padding: 10px 11px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
-  resize: vertical;
-  outline: none;
-}
-
-.usage-textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* 全局即时悬浮提示（不被卡片裁剪） */

@@ -85,22 +85,97 @@
     <!-- 告警条（配置文件损坏备份提醒或未检测到 Edge） -->
     <div id="bannerWarning" class="warning-banner hidden"></div>
 
-    <!-- 当前生效 Codex 状态与额度摘要条 -->
-    <section id="codexQuotaStrip" class="codex-quota-strip hidden">
-      <div class="quota-strip-left">
-        <span class="quota-strip-badge" id="codexStripLoginBadge">检测 Codex 状态中…</span>
-        <span class="quota-strip-plan hidden" id="codexStripPlanBadge"></span>
-        <span class="quota-strip-active" id="codexStripActiveProfile"></span>
-        <span class="quota-strip-metrics" id="codexStripMetrics"></span>
+    <!-- 当前 Codex 账号状态图形化主台（可折叠） -->
+    <section id="codexDashboard" class="codex-dashboard hidden">
+      <!-- 展开态主台 -->
+      <div id="codexDashboardExpanded" class="dashboard-expanded">
+        <div class="dashboard-left">
+          <div class="dashboard-top-tags">
+            <span class="quota-strip-badge" id="dashLoginBadge">检测 Codex 中…</span>
+            <span class="quota-strip-plan hidden" id="dashPlanBadge"></span>
+            <span class="dashboard-updated" id="dashUpdatedText"></span>
+          </div>
+          <div class="dashboard-account-row">
+            <div class="dashboard-profile-name" id="dashProfileName">未关联配置卡片</div>
+            <div class="dashboard-account-sub" id="dashAccountSub"></div>
+          </div>
+          <div class="dashboard-desktop-row" id="dashDesktopRow">
+            <span class="codex-dot" id="dashDesktopDot"></span>
+            <span id="dashDesktopLabel">Codex 桌面端</span>
+            <button id="dashDesktopActionBtn" class="btn btn-subtle btn-xs" data-tip="通过 WM_CLOSE 正常关闭并重启 Codex 桌面端（绝不强杀）">正常重启</button>
+          </div>
+        </div>
+
+        <div class="dashboard-gauges" id="dashGauges">
+          <div class="gauge-card" id="gaugePrimaryCard">
+            <div class="gauge-ring-wrap">
+              <svg class="gauge-svg" viewBox="0 0 72 72">
+                <circle class="gauge-track" cx="36" cy="36" r="29" />
+                <circle class="gauge-progress" id="gaugePrimaryRing" cx="36" cy="36" r="29" stroke-dasharray="182.21" stroke-dashoffset="182.21" />
+              </svg>
+              <div class="gauge-center">
+                <span class="gauge-pct" id="gaugePrimaryPct">--</span>
+                <span class="gauge-sub">剩余</span>
+              </div>
+            </div>
+            <div class="gauge-info">
+              <div class="gauge-title">5 小时窗口</div>
+              <div class="gauge-reset" id="gaugePrimaryReset">等待查询…</div>
+              <div class="gauge-exact" id="gaugePrimaryExact"></div>
+            </div>
+          </div>
+
+          <div class="gauge-card" id="gaugeSecondaryCard">
+            <div class="gauge-ring-wrap">
+              <svg class="gauge-svg" viewBox="0 0 72 72">
+                <circle class="gauge-track" cx="36" cy="36" r="29" />
+                <circle class="gauge-progress" id="gaugeSecondaryRing" cx="36" cy="36" r="29" stroke-dasharray="182.21" stroke-dashoffset="182.21" />
+              </svg>
+              <div class="gauge-center">
+                <span class="gauge-pct" id="gaugeSecondaryPct">--</span>
+                <span class="gauge-sub">剩余</span>
+              </div>
+            </div>
+            <div class="gauge-info">
+              <div class="gauge-title">7 天周窗口</div>
+              <div class="gauge-reset" id="gaugeSecondaryReset">等待查询…</div>
+              <div class="gauge-exact" id="gaugeSecondaryExact"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dashboard-actions">
+          <button id="refreshCodexQuotaBtn" class="btn btn-subtle btn-sm" data-tip="查询当前生效 Codex 账号限额（内置 30 秒防风控冷却）">
+            <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27" stroke-linecap="round" />
+              <path d="M16.5 3.8v3.1h-3.1" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span id="refreshQuotaBtnText">刷新额度</span>
+          </button>
+          <button id="collapseDashBtn" class="btn btn-ghost btn-icon-sm" data-tip="收起主台为精简单行">
+            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M5.5 12.2 10 7.7l4.5 4.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
       </div>
-      <div class="quota-strip-right">
-        <button id="refreshCodexQuotaBtn" class="btn btn-subtle btn-sm" data-tip="查询当前生效 Codex 账号限额与重置时间">
-          <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
-            <path d="M16.5 10a6.5 6.5 0 1 1-1.6-4.27" stroke-linecap="round" />
-            <path d="M16.5 3.8v3.1h-3.1" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>刷新额度</span>
-        </button>
+
+      <!-- 折叠态精简单行条 -->
+      <div id="codexDashboardCollapsed" class="dashboard-collapsed hidden">
+        <div class="quota-strip-left">
+          <span class="quota-strip-badge" id="miniLoginBadge">Codex</span>
+          <span class="quota-strip-plan hidden" id="miniPlanBadge"></span>
+          <span class="quota-strip-active" id="miniActiveProfile"></span>
+          <span class="quota-strip-metrics" id="miniMetrics"></span>
+        </div>
+        <div class="quota-strip-right">
+          <button id="miniRefreshQuotaBtn" class="btn btn-subtle btn-xs" data-tip="查询当前生效 Codex 账号限额（内置 30 秒冷却）">刷新额度</button>
+          <button id="expandDashBtn" class="btn btn-ghost btn-icon-sm" data-tip="展开 Codex 图形化主台">
+            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+              <path d="M5.5 7.8 10 12.3l4.5-4.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -332,9 +407,9 @@
 
         <div class="form-grid-2">
           <div class="form-row">
-            <label for="setRefreshSec">状态自动刷新间隔（秒）</label>
+            <label for="setRefreshSec">本地 Edge 状态检测间隔（秒）</label>
             <input id="setRefreshSec" type="number" min="0" max="60" />
-            <div class="field-hint">默认 3 秒；设为 0 则仅手动刷新。</div>
+            <div class="field-hint">纯本地进程检测，0 联网；默认 3 秒。</div>
           </div>
 
           <div class="form-row">
@@ -345,6 +420,28 @@
               <option value="dark">深色模式</option>
             </select>
           </div>
+        </div>
+
+        <div class="form-row">
+          <label for="setQuotaRefreshMins">Codex 额度定时刷新（低风控保守策略）</label>
+          <select id="setQuotaRefreshMins">
+            <option value="0">关闭（推荐 · 仅启动/登录/手动刷新，0 后台请求）</option>
+            <option value="15">每 15 分钟（±15% 随机抖动，仅前台活跃时触发）</option>
+            <option value="30">每 30 分钟（±15% 随机抖动，仅前台活跃时触发）</option>
+            <option value="60">每 60 分钟（±15% 随机抖动，仅前台活跃时触发）</option>
+          </select>
+          <div class="field-hint">始终仅查当前生效的 1 个账号且不主动刷 Token；发生异常自动停止轮询，不循环重试。</div>
+        </div>
+
+        <div class="form-row switch-card">
+          <div class="switch-info">
+            <div class="switch-title">窗口重新聚焦时自动补查额度</div>
+            <div class="switch-desc">默认关闭；开启后仅在切回 EdgePod 且距上次查询超过 15 分钟时触发 1 次。</div>
+          </div>
+          <label class="toggle">
+            <input id="setQuotaOnFocus" type="checkbox" />
+            <span class="toggle-track"></span>
+          </label>
         </div>
 
         <div class="form-row">
@@ -423,41 +520,6 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新发起登录</button>
           <button type="button" class="btn btn-subtle" id="codexCancelBtn">取消登录</button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- 剪贴板导入 Usage 额度弹窗 -->
-  <div id="usageImportModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal modal-md">
-      <div class="modal-header">
-        <div>
-          <h2>导入 Usage 额度快照</h2>
-          <p class="modal-subtitle" id="usageImportSubtitle">仅解析你手动复制的文本，不读取 Edge 内部数据</p>
-        </div>
-        <button class="icon-close" data-close-modal="usageImportModal" aria-label="关闭">×</button>
-      </div>
-
-      <div class="modal-body">
-        <div class="usage-guide-row">
-          <span>在对应隔离 Edge 打开 Usage 页面后，全选（<code>Ctrl+A</code>）或框选复制（<code>Ctrl+C</code>）额度区域，再点下方按钮导入。</span>
-          <button type="button" id="usageModalOpenPageBtn" class="btn btn-subtle btn-sm">打开 Usage 页面</button>
-        </div>
-
-        <div class="form-row">
-          <div class="label-between">
-            <label for="usageImportTextarea">粘贴的 Usage 页面文本</label>
-            <button type="button" id="usageReadClipboardBtn" class="link-btn">从剪贴板读取</button>
-          </div>
-          <textarea id="usageImportTextarea" class="usage-textarea" rows="7" placeholder="示例：&#10;5-hour usage limit&#10;66% remaining · Resets in 3h 25m&#10;&#10;Weekly usage limit&#10;81% remaining · Resets Dec 22, 2026 3:45 PM"></textarea>
-        </div>
-
-        <div id="usageImportError" class="form-errors hidden"></div>
-
-        <div class="modal-footer">
-          <button type="button" class="btn btn-subtle" data-close-modal="usageImportModal">取消</button>
-          <button type="button" class="btn btn-primary" id="usageImportSubmitBtn">解析并更新卡片额度</button>
         </div>
       </div>
     </div>

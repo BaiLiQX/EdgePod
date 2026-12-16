@@ -19,7 +19,12 @@
     codexPollTimer: null,
     codexRestartBusy: false,
     codexQuotaBusy: false,
-    usageImportProfileId: "",
+    dashboardCollapsed: localStorage.getItem("edgepod_dash_collapsed") === "1",
+    quotaAutoTimer: null,
+    quotaCooldownTimer: null,
+    quotaCooldownUntil: 0,
+    lastQuotaQueryMs: 0,
+    quotaAutoPausedByError: false,
     countdownTimer: null,
   };
 
@@ -88,6 +93,8 @@
     setEdgeExe: document.getElementById("setEdgeExe"),
     setCodexExe: document.getElementById("setCodexExe"),
     setRefreshSec: document.getElementById("setRefreshSec"),
+    setQuotaRefreshMins: document.getElementById("setQuotaRefreshMins"),
+    setQuotaOnFocus: document.getElementById("setQuotaOnFocus"),
     setTheme: document.getElementById("setTheme"),
     setConfigPath: document.getElementById("setConfigPath"),
     detectedEdgeHint: document.getElementById("detectedEdgeHint"),
@@ -127,20 +134,37 @@
     codexRetryBtn: document.getElementById("codexRetryBtn"),
     codexCancelBtn: document.getElementById("codexCancelBtn"),
 
-    // Codex 额度状态条与剪贴板导入弹窗
-    codexQuotaStrip: document.getElementById("codexQuotaStrip"),
-    codexStripLoginBadge: document.getElementById("codexStripLoginBadge"),
-    codexStripPlanBadge: document.getElementById("codexStripPlanBadge"),
-    codexStripActiveProfile: document.getElementById("codexStripActiveProfile"),
-    codexStripMetrics: document.getElementById("codexStripMetrics"),
+    // Codex 图形化主台（展开态 + 折叠态）
+    codexDashboard: document.getElementById("codexDashboard"),
+    codexDashboardExpanded: document.getElementById("codexDashboardExpanded"),
+    codexDashboardCollapsed: document.getElementById("codexDashboardCollapsed"),
+    dashLoginBadge: document.getElementById("dashLoginBadge"),
+    dashPlanBadge: document.getElementById("dashPlanBadge"),
+    dashUpdatedText: document.getElementById("dashUpdatedText"),
+    dashProfileName: document.getElementById("dashProfileName"),
+    dashAccountSub: document.getElementById("dashAccountSub"),
+    dashDesktopRow: document.getElementById("dashDesktopRow"),
+    dashDesktopDot: document.getElementById("dashDesktopDot"),
+    dashDesktopLabel: document.getElementById("dashDesktopLabel"),
+    dashDesktopActionBtn: document.getElementById("dashDesktopActionBtn"),
+    dashGauges: document.getElementById("dashGauges"),
+    gaugePrimaryRing: document.getElementById("gaugePrimaryRing"),
+    gaugePrimaryPct: document.getElementById("gaugePrimaryPct"),
+    gaugePrimaryReset: document.getElementById("gaugePrimaryReset"),
+    gaugePrimaryExact: document.getElementById("gaugePrimaryExact"),
+    gaugeSecondaryRing: document.getElementById("gaugeSecondaryRing"),
+    gaugeSecondaryPct: document.getElementById("gaugeSecondaryPct"),
+    gaugeSecondaryReset: document.getElementById("gaugeSecondaryReset"),
+    gaugeSecondaryExact: document.getElementById("gaugeSecondaryExact"),
     refreshCodexQuotaBtn: document.getElementById("refreshCodexQuotaBtn"),
-    usageImportModal: document.getElementById("usageImportModal"),
-    usageImportSubtitle: document.getElementById("usageImportSubtitle"),
-    usageModalOpenPageBtn: document.getElementById("usageModalOpenPageBtn"),
-    usageReadClipboardBtn: document.getElementById("usageReadClipboardBtn"),
-    usageImportTextarea: document.getElementById("usageImportTextarea"),
-    usageImportError: document.getElementById("usageImportError"),
-    usageImportSubmitBtn: document.getElementById("usageImportSubmitBtn"),
+    refreshQuotaBtnText: document.getElementById("refreshQuotaBtnText"),
+    collapseDashBtn: document.getElementById("collapseDashBtn"),
+    miniLoginBadge: document.getElementById("miniLoginBadge"),
+    miniPlanBadge: document.getElementById("miniPlanBadge"),
+    miniActiveProfile: document.getElementById("miniActiveProfile"),
+    miniMetrics: document.getElementById("miniMetrics"),
+    miniRefreshQuotaBtn: document.getElementById("miniRefreshQuotaBtn"),
+    expandDashBtn: document.getElementById("expandDashBtn"),
   };
 
   function api() {
@@ -209,50 +233,132 @@
     restartAutoRefresh();
     startCountdownTicker();
     if (res.codex_exe) {
-      refreshCodexQuota(false);
+      await refreshCodexQuota({ manual: false, force: true });
     }
+    scheduleNextQuotaAutoRefresh();
   }
 
   function startCountdownTicker() {
     if (state.countdownTimer) clearInterval(state.countdownTimer);
     state.countdownTimer = setInterval(() => {
       if (state.data) {
-        renderCodexQuotaStrip();
+        renderCodexDashboard();
         renderCountsAndList();
       }
     }, 30000);
   }
 
-  async function refreshCodexQuota(manual = false, preferProfileId = "") {
+  function clearQuotaAutoTimer() {
+    if (state.quotaAutoTimer) {
+      clearTimeout(state.quotaAutoTimer);
+      state.quotaAutoTimer = null;
+    }
+  }
+
+  function scheduleNextQuotaAutoRefresh() {
+    clearQuotaAutoTimer();
+    const mins = Number(state.data?.settings?.quota_refresh_minutes || 0);
+    if (!mins || !state.data?.codex_exe || state.quotaAutoPausedByError) {
+      return;
+    }
+    // ±15% 随机抖动，避免机械等间隔心跳特征
+    const jitter = 0.85 + Math.random() * 0.3;
+    const delayMs = Math.round(mins * 60 * 1000 * jitter);
+    state.quotaAutoTimer = setTimeout(async () => {
+      state.quotaAutoTimer = null;
+      // 仅在窗口前台可见时才触发自动刷新
+      if (!document.hidden && !state.quotaAutoPausedByError) {
+        await refreshCodexQuota({ manual: false, force: false });
+      }
+      scheduleNextQuotaAutoRefresh();
+    }, delayMs);
+  }
+
+  function startQuotaCooldownUi(seconds) {
+    if (seconds <= 0) return;
+    state.quotaCooldownUntil = Date.now() + seconds * 1000;
+    if (state.quotaCooldownTimer) clearInterval(state.quotaCooldownTimer);
+    const updateBtn = () => {
+      const left = Math.ceil((state.quotaCooldownUntil - Date.now()) / 1000);
+      if (left <= 0 || state.codexQuotaBusy) {
+        if (left <= 0) {
+          clearInterval(state.quotaCooldownTimer);
+          state.quotaCooldownTimer = null;
+          state.quotaCooldownUntil = 0;
+        }
+        if (!state.codexQuotaBusy) {
+          els.refreshCodexQuotaBtn.disabled = false;
+          els.miniRefreshQuotaBtn.disabled = false;
+          els.refreshQuotaBtnText.textContent = "刷新额度";
+          els.miniRefreshQuotaBtn.textContent = "刷新额度";
+        }
+        return;
+      }
+      els.refreshCodexQuotaBtn.disabled = true;
+      els.miniRefreshQuotaBtn.disabled = true;
+      els.refreshQuotaBtnText.textContent = `冷却 ${left}s`;
+      els.miniRefreshQuotaBtn.textContent = `冷却 ${left}s`;
+    };
+    updateBtn();
+    state.quotaCooldownTimer = setInterval(updateBtn, 1000);
+  }
+
+  async function refreshCodexQuota({ manual = false, preferProfileId = "", force = false } = {}) {
     if (!api() || state.codexQuotaBusy) return;
+    if (manual) {
+      state.quotaAutoPausedByError = false;
+    }
     state.codexQuotaBusy = true;
     els.refreshCodexQuotaBtn.disabled = true;
+    els.miniRefreshQuotaBtn.disabled = true;
     els.refreshCodexQuotaBtn.classList.add("spinning");
+    els.refreshQuotaBtnText.textContent = "查询中…";
     try {
-      const res = await api().refresh_codex_quota(preferProfileId);
+      const res = await api().refresh_codex_quota(preferProfileId, force);
+      if (res?.throttled) {
+        if (manual) showToast(res.message, "warn", 2600);
+        startQuotaCooldownUi(res.cooldown_remaining || 10);
+        return;
+      }
+      state.lastQuotaQueryMs = Date.now();
       if (res && res.state) {
         state.data = res.state;
         renderAll();
       }
-      if (manual) {
-        const q = res?.codex_quota;
-        if (q?.degraded_reason) {
-          showToast(`${q.status_text}（${q.degraded_reason}）`, "warn", 4200);
-        } else if (res?.ok) {
-          showToast(`Codex 额度已刷新：${q?.status_text || "完成"}`, "success", 2600);
-        } else {
-          showToast(res?.message || "刷新 Codex 额度失败", "error", 3600);
+      const q = res?.codex_quota;
+      if (!res?.ok || q?.mode === "unavailable" || q?.degraded_reason) {
+        // 发生异常或降级时自动暂停后台定时轮询，绝不循环重试
+        state.quotaAutoPausedByError = true;
+        clearQuotaAutoTimer();
+        if (manual) {
+          showToast(
+            q?.degraded_reason ? `${q.status_text}（${q.degraded_reason}）` : (res?.message || "刷新 Codex 额度失败"),
+            "warn",
+            4500
+          );
         }
+      } else {
+        state.quotaAutoPausedByError = false;
+        if (manual) {
+          showToast(`Codex 额度已刷新：${q?.status_text || "完成"}`, "success", 2400);
+        }
+        scheduleNextQuotaAutoRefresh();
       }
+      startQuotaCooldownUi(res?.cooldown_remaining || 30);
     } finally {
       state.codexQuotaBusy = false;
-      els.refreshCodexQuotaBtn.disabled = false;
       els.refreshCodexQuotaBtn.classList.remove("spinning");
+      if (Date.now() >= state.quotaCooldownUntil) {
+        els.refreshCodexQuotaBtn.disabled = false;
+        els.miniRefreshQuotaBtn.disabled = false;
+        els.refreshQuotaBtnText.textContent = "刷新额度";
+        els.miniRefreshQuotaBtn.textContent = "刷新额度";
+      }
     }
   }
 
   function formatResetDisplay(win) {
-    if (!win) return { text: "", expired: false };
+    if (!win) return { text: "", shortRel: "", exact: "", expired: false };
     const ts = win.resets_at;
     if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
       const nowSec = Math.floor(Date.now() / 1000);
@@ -267,7 +373,12 @@
 
       const diff = ts - nowSec;
       if (diff <= 0) {
-        return { text: `已过重置时间（原定 ${exact}）`, expired: true };
+        return {
+          text: `已过重置时间（原定 ${exact}）`,
+          shortRel: "已过重置时间 · 可点刷新确认",
+          exact: `原定 ${exact}`,
+          expired: true,
+        };
       }
       const totalMins = Math.ceil(diff / 60);
       const days = Math.floor(totalMins / (24 * 60));
@@ -277,12 +388,17 @@
       if (days > 0) rel = `${days}天${hours > 0 ? `${hours}小时` : ""}`;
       else if (hours > 0) rel = `${hours}小时${mins > 0 ? `${mins}分` : ""}`;
       else rel = `${Math.max(1, mins)}分钟`;
-      return { text: `约 ${rel}后重置 · ${exact}`, expired: false };
+      return {
+        text: `约 ${rel}后重置 · ${exact}`,
+        shortRel: `约 ${rel}后重置`,
+        exact: `重置时间：${exact}`,
+        expired: false,
+      };
     }
     if (win.reset_text) {
-      return { text: win.reset_text, expired: false };
+      return { text: win.reset_text, shortRel: win.reset_text, exact: "", expired: false };
     }
-    return { text: "", expired: false };
+    return { text: "", shortRel: "", exact: "", expired: false };
   }
 
   function formatRelativeAgo(isoText) {
@@ -302,66 +418,154 @@
     return "";
   }
 
-  function renderCodexQuotaStrip() {
-    const d = state.data;
-    if (!d || (!d.codex_exe && !d.codex_quota)) {
-      els.codexQuotaStrip.classList.add("hidden");
+  const GAUGE_CIRCUMFERENCE = 2 * Math.PI * 29; // r=29 => 182.212
+
+  function updateDonutGauge(ringEl, pctEl, resetEl, exactEl, win, fallbackMsg) {
+    if (!win || win.used_percent === null || win.used_percent === undefined) {
+      ringEl.style.strokeDasharray = `${GAUGE_CIRCUMFERENCE.toFixed(2)}`;
+      ringEl.style.strokeDashoffset = `${GAUGE_CIRCUMFERENCE.toFixed(2)}`;
+      ringEl.setAttribute("class", "gauge-progress empty");
+      pctEl.textContent = "--";
+      resetEl.textContent = fallbackMsg || "暂无数据";
+      resetEl.classList.remove("expired");
+      exactEl.textContent = "";
       return;
     }
-    els.codexQuotaStrip.classList.remove("hidden");
+    const rem = Math.max(0, Math.min(100, Math.round(100 - win.used_percent)));
+    const offset = GAUGE_CIRCUMFERENCE * (1 - rem / 100);
+    ringEl.style.strokeDasharray = `${GAUGE_CIRCUMFERENCE.toFixed(2)}`;
+    ringEl.style.strokeDashoffset = `${offset.toFixed(2)}`;
+    const level = remainingLevelClass(rem);
+    ringEl.setAttribute("class", `gauge-progress ${level}`.trim());
+    pctEl.textContent = `${rem}%`;
+
+    const rst = formatResetDisplay(win);
+    resetEl.textContent = rst.shortRel || "无重置时间";
+    resetEl.classList.toggle("expired", rst.expired);
+    exactEl.textContent = rst.exact || "";
+  }
+
+  function renderCodexDashboard() {
+    const d = state.data;
+    const hasCodex = Boolean(d && (d.codex_exe || d.codex_quota || d.codex_desktop?.installed));
+    if (!hasCodex) {
+      els.codexDashboard.classList.add("hidden");
+      return;
+    }
+    els.codexDashboard.classList.remove("hidden");
+    els.codexDashboardExpanded.classList.toggle("hidden", state.dashboardCollapsed);
+    els.codexDashboardCollapsed.classList.toggle("hidden", !state.dashboardCollapsed);
 
     const q = d.codex_quota;
-    if (!q) {
-      els.codexStripLoginBadge.className = "quota-strip-badge";
-      els.codexStripLoginBadge.textContent = state.codexQuotaBusy ? "正在查询 Codex 额度…" : "Codex CLI 已就绪";
-      els.codexStripPlanBadge.classList.add("hidden");
-      els.codexStripActiveProfile.textContent = "";
-      els.codexStripMetrics.textContent = "点击右侧「刷新额度」获取当前账号限额与重置时间";
-      return;
-    }
-
-    if (q.logged_in) {
-      els.codexStripLoginBadge.className = `quota-strip-badge ${q.mode === "status_only" ? "warn" : "ok"}`;
-      els.codexStripLoginBadge.textContent = q.status_text || "Codex 已登录";
-    } else {
-      els.codexStripLoginBadge.className = "quota-strip-badge warn";
-      els.codexStripLoginBadge.textContent = q.status_text || "Codex 未登录";
-    }
-
-    if (q.plan_type) {
-      els.codexStripPlanBadge.textContent = q.plan_type.toUpperCase();
-      els.codexStripPlanBadge.classList.remove("hidden");
-    } else {
-      els.codexStripPlanBadge.classList.add("hidden");
-    }
-
+    const dt = d.codex_desktop;
     const matchedProf = (d.profiles || []).find((p) => p.is_active_codex);
-    if (q.logged_in) {
-      if (matchedProf) {
-        els.codexStripActiveProfile.textContent = `生效配置：${matchedProf.name}`;
+
+    // 1. 登录状态 & 套餐标签
+    let badgeClass = "quota-strip-badge";
+    let badgeText = state.codexQuotaBusy ? "正在查询 Codex…" : (d.codex_exe ? "Codex CLI 已就绪" : "未检测到 Codex CLI");
+    if (q) {
+      if (q.logged_in) {
+        badgeClass = `quota-strip-badge ${q.mode === "status_only" ? "warn" : "ok"}`;
+        badgeText = q.status_text || "已登录 ChatGPT";
       } else {
-        els.codexStripActiveProfile.textContent = "未关联到配置卡片（可点对应卡片的绑定按钮）";
+        badgeClass = "quota-strip-badge warn";
+        badgeText = q.status_text || "当前未登录 Codex";
       }
-    } else {
-      els.codexStripActiveProfile.textContent = "";
+    }
+    els.dashLoginBadge.className = badgeClass;
+    els.dashLoginBadge.textContent = badgeText;
+    els.miniLoginBadge.className = badgeClass;
+    els.miniLoginBadge.textContent = badgeText;
+
+    const plan = q?.plan_type ? q.plan_type.toUpperCase() : "";
+    for (const planEl of [els.dashPlanBadge, els.miniPlanBadge]) {
+      if (plan) {
+        planEl.textContent = plan;
+        planEl.classList.remove("hidden");
+      } else {
+        planEl.classList.add("hidden");
+      }
     }
 
-    const snap = q.snapshot;
-    const parts = [];
+    const updatedAgo = formatRelativeAgo(q?.snapshot?.updated_at || d.last_quota_query_at);
+    const refreshPolicy = Number(d.settings?.quota_refresh_minutes || 0);
+    const policyTag = refreshPolicy > 0 ? ` · 每 ${refreshPolicy}m 定时` : " · 手动/事件触发";
+    els.dashUpdatedText.textContent = updatedAgo ? `更新于 ${updatedAgo}${policyTag}` : policyTag.slice(3);
+
+    // 2. 当前生效配置与邮箱
+    if (q?.logged_in) {
+      if (matchedProf) {
+        els.dashProfileName.textContent = matchedProf.name;
+        els.dashAccountSub.textContent = q.account_email
+          ? `当前生效配置 · ${q.account_email}`
+          : "当前 Codex 生效配置";
+        els.miniActiveProfile.textContent = `生效配置：${matchedProf.name}`;
+      } else {
+        els.dashProfileName.textContent = "未关联到配置卡片";
+        els.dashAccountSub.textContent = q.account_email
+          ? `${q.account_email} · 可点击对应卡片底部 ⚡ 图标绑定`
+          : "可点击对应卡片底部 ⚡ 图标绑定为生效配置";
+        els.miniActiveProfile.textContent = "未关联配置卡片";
+      }
+    } else if (q) {
+      els.dashProfileName.textContent = "尚未登录 Codex";
+      els.dashAccountSub.textContent = q.degraded_reason || "点击下方任意卡片「登录 Codex」即可授权";
+      els.miniActiveProfile.textContent = "";
+    } else {
+      els.dashProfileName.textContent = matchedProf ? matchedProf.name : "等待查询当前账号";
+      els.dashAccountSub.textContent = "点击右侧「刷新额度」获取最新 5h / 周限额";
+      els.miniActiveProfile.textContent = matchedProf ? `生效配置：${matchedProf.name}` : "";
+    }
+
+    // 3. Codex 桌面端状态与重启按钮整合进主台
+    if (dt && dt.installed) {
+      els.dashDesktopRow.classList.remove("hidden");
+      els.dashDesktopDot.classList.toggle("running", Boolean(dt.running));
+      if (dt.running) {
+        els.dashDesktopLabel.textContent = "Codex 桌面端运行中";
+        els.dashDesktopActionBtn.textContent = state.codexRestartBusy ? "重启中…" : "正常重启";
+      } else {
+        els.dashDesktopLabel.textContent = "Codex 桌面端未运行";
+        els.dashDesktopActionBtn.textContent = state.codexRestartBusy ? "启动中…" : "打开";
+      }
+      els.dashDesktopActionBtn.disabled = state.codexRestartBusy;
+    } else {
+      els.dashDesktopRow.classList.add("hidden");
+    }
+
+    // 4. 双 SVG 环形仪表盘 + 折叠态摘要
+    const snap = q?.snapshot || matchedProf?.quota_snapshot || null;
+    const fallbackHint = q?.degraded_reason || (q?.logged_in ? "未返回限额数据" : "登录后显示");
+    updateDonutGauge(
+      els.gaugePrimaryRing,
+      els.gaugePrimaryPct,
+      els.gaugePrimaryReset,
+      els.gaugePrimaryExact,
+      snap?.primary,
+      fallbackHint
+    );
+    updateDonutGauge(
+      els.gaugeSecondaryRing,
+      els.gaugeSecondaryPct,
+      els.gaugeSecondaryReset,
+      els.gaugeSecondaryExact,
+      snap?.secondary,
+      fallbackHint
+    );
+
+    const miniParts = [];
     if (snap?.primary && snap.primary.used_percent !== null && snap.primary.used_percent !== undefined) {
       const rem = Math.max(0, Math.round(100 - snap.primary.used_percent));
       const rst = formatResetDisplay(snap.primary);
-      parts.push(`5h 剩余 ${rem}%${rst.text ? ` (${rst.text})` : ""}`);
+      miniParts.push(`5h 剩余 ${rem}%${rst.shortRel ? ` (${rst.shortRel})` : ""}`);
     }
     if (snap?.secondary && snap.secondary.used_percent !== null && snap.secondary.used_percent !== undefined) {
       const rem = Math.max(0, Math.round(100 - snap.secondary.used_percent));
       const rst = formatResetDisplay(snap.secondary);
-      parts.push(`周剩余 ${rem}%${rst.text ? ` (${rst.text})` : ""}`);
+      miniParts.push(`周剩余 ${rem}%${rst.shortRel ? ` (${rst.shortRel})` : ""}`);
     }
-    if (!parts.length && q.degraded_reason) {
-      parts.push(q.degraded_reason);
-    }
-    els.codexStripMetrics.textContent = parts.join("  ·  ");
+    if (!miniParts.length && q?.degraded_reason) miniParts.push(q.degraded_reason);
+    els.miniMetrics.textContent = miniParts.join("  ·  ");
   }
 
   function restartAutoRefresh() {
@@ -390,6 +594,7 @@
         if (res.codex_desktop) {
           state.data.codex_desktop = res.codex_desktop;
           renderCodexDesktopBar();
+          renderCodexDashboard();
         }
         renderCountsAndList();
         if (manual) {
@@ -429,14 +634,16 @@
     }
 
     updateViewButtons();
+    renderCodexDashboard();
     renderCodexDesktopBar();
-    renderCodexQuotaStrip();
     renderCountsAndList();
   }
 
   function renderCodexDesktopBar() {
+    // 桌面端状态已整合进主台，工具栏仅在主台未显示时兜底展示
     const dt = state.data?.codex_desktop;
-    if (!dt || !dt.installed) {
+    const dashVisible = !els.codexDashboard.classList.contains("hidden");
+    if (!dt || !dt.installed || dashVisible) {
       els.codexDesktopBar.classList.add("hidden");
       return;
     }
@@ -584,7 +791,6 @@
           <div class="card-actions-right">
             <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">启动</button>
             <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
-            <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="在此隔离 Edge 打开 chatgpt.com/codex/settings/usage 查看额度">查额度</button>
             ${closeBtn}
             <div class="card-tools-group">${renderUtilityIcons(p)}${renderManageIcons(p.id)}</div>
           </div>
@@ -629,7 +835,6 @@
               <span>${running ? "打开" : "启动"}</span>
             </button>
             <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
-            <button class="btn btn-subtle btn-sm" data-action="usage-page" data-id="${p.id}" title="用此隔离 Edge 打开 Codex Usage 页面查额度">查额度</button>
             ${closeBtn}
           </div>
           <div class="card-actions-tools">
@@ -651,13 +856,6 @@
          </button>`
       : "";
     return `
-      <button class="btn btn-ghost btn-icon-sm" data-action="import-usage" data-id="${id}" data-tip="从剪贴板导入 Usage 额度快照">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <path d="M7.5 3.5h5a1 1 0 0 1 1 1v1h-7v-1a1 1 0 0 1 1-1Z" />
-          <path d="M6.5 4.8H5.3A1.8 1.8 0 0 0 3.5 6.6v8.6A1.8 1.8 0 0 0 5.3 17h9.4a1.8 1.8 0 0 0 1.8-1.8V6.6a1.8 1.8 0 0 0-1.8-1.8h-1.2" />
-          <path d="M7 11.2 9.1 13.3 13.4 9" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
       ${bindBtn}
       <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" data-tip="打开数据目录">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -813,62 +1011,17 @@
       return;
     }
 
-    if (action === "usage-page") {
-      const res = await api().open_usage_page(id);
-      showToast(res.message, res.ok ? "info" : "error", 4800);
-      if (res.ok) setStatus(res.message);
-      return;
-    }
-
-    if (action === "import-usage") {
-      await handleQuickImportUsage(prof);
-      return;
-    }
-
     if (action === "bind-codex") {
       const res = await api().bind_active_codex_profile(id);
       if (res.ok && res.state) {
         state.data = res.state;
+        state.lastQuotaQueryMs = Date.now();
         renderAll();
         showToast(res.message, "success", 3200);
       } else {
         showToast(res.message || "关联失败", "error");
       }
     }
-  }
-
-  async function handleQuickImportUsage(prof) {
-    const res = await api().import_usage_from_clipboard(prof.id, "");
-    if (res && res.ok) {
-      if (res.state) {
-        state.data = res.state;
-        renderAll();
-      }
-      showToast(res.message, "success", 3800);
-      setStatus(res.message);
-      return;
-    }
-    // 剪贴板为空或无法直接识别时，打开可视化粘贴弹窗引导
-    await openUsageImportModal(prof, res?.message || "");
-  }
-
-  async function openUsageImportModal(prof, initialError = "") {
-    state.usageImportProfileId = prof.id;
-    els.usageImportSubtitle.textContent = `目标配置：「${prof.name}」 · 仅解析你手动复制的文本，不读取 Edge 内部数据`;
-    els.usageImportTextarea.value = "";
-    const clip = await api().read_clipboard_text();
-    if (clip?.ok && clip.text) {
-      els.usageImportTextarea.value = clip.text;
-    }
-    if (initialError) {
-      els.usageImportError.textContent = initialError;
-      els.usageImportError.classList.remove("hidden");
-    } else {
-      els.usageImportError.classList.add("hidden");
-      els.usageImportError.textContent = "";
-    }
-    els.usageImportModal.classList.remove("hidden");
-    els.usageImportTextarea.focus();
   }
 
   // ---- Codex 设备码登录与桌面端重启 ----
@@ -939,7 +1092,7 @@
       if (res.session.status === "succeeded") {
         showToast(`Codex 已切换登录至「${res.session.profile_name}」`, "success", 4200);
         setStatus(res.session.message);
-        refreshCodexQuota(false, res.session.profile_id);
+        refreshCodexQuota({ manual: false, preferProfileId: res.session.profile_id, force: true });
       }
       refreshStatuses(false);
     }
@@ -1017,6 +1170,7 @@
     if (state.codexRestartBusy) return;
     state.codexRestartBusy = true;
     renderCodexDesktopBar();
+    renderCodexDashboard();
     els.codexModalRestartBtn.disabled = true;
     els.codexModalRestartBtn.textContent = "正在正常重启 Codex…";
     try {
@@ -1030,6 +1184,7 @@
     } finally {
       state.codexRestartBusy = false;
       renderCodexDesktopBar();
+      renderCodexDashboard();
       if (!els.codexDesktopCard.classList.contains("hidden") && state.data?.codex_desktop) {
         els.codexModalRestartBtn.disabled = false;
         els.codexModalRestartBtn.textContent = state.data.codex_desktop.running
@@ -1242,6 +1397,8 @@
     els.setEdgeExe.value = s.edge_exe || "";
     els.setCodexExe.value = s.codex_exe || "";
     els.setRefreshSec.value = String(s.auto_refresh_seconds ?? 3);
+    els.setQuotaRefreshMins.value = String(s.quota_refresh_minutes ?? 0);
+    els.setQuotaOnFocus.checked = Boolean(s.quota_refresh_on_focus);
     els.setTheme.value = s.theme || "system";
     els.setConfigPath.value = state.data.config_path || "";
     els.detectedEdgeHint.textContent = state.data.detected_edge
@@ -1249,7 +1406,7 @@
       : "当前未自动探测到 msedge.exe，请点击右侧「浏览…」手动指定。";
     els.detectedCodexHint.textContent = state.data.detected_codex
       ? `自动探测结果：${state.data.detected_codex}`
-      : "当前未自动探测到 codex CLI（若不使用 Codex 设备码登录可留空）。";
+      : "当前未自动探测到 codex CLI（若不使用 Codex 登录可留空）。";
     els.settingsErrors.classList.add("hidden");
     els.settingsErrors.textContent = "";
     els.settingsModal.classList.remove("hidden");
@@ -1262,6 +1419,8 @@
       edge_exe: els.setEdgeExe.value.trim(),
       codex_exe: els.setCodexExe.value.trim(),
       auto_refresh_seconds: Number(els.setRefreshSec.value),
+      quota_refresh_minutes: Number(els.setQuotaRefreshMins.value),
+      quota_refresh_on_focus: els.setQuotaOnFocus.checked,
       theme: els.setTheme.value,
     });
     if (!res.ok) {
@@ -1274,6 +1433,8 @@
     closeModal("settingsModal");
     renderAll();
     restartAutoRefresh();
+    state.quotaAutoPausedByError = false;
+    scheduleNextQuotaAutoRefresh();
     showToast(res.message, "success");
     setStatus(res.message);
   }
@@ -1287,7 +1448,7 @@
       closeCodexModal();
       return true;
     }
-    for (const id of ["profileModal", "deleteModal", "settingsModal", "usageImportModal"]) {
+    for (const id of ["profileModal", "deleteModal", "settingsModal"]) {
       const m = document.getElementById(id);
       if (m && !m.classList.contains("hidden")) {
         m.classList.add("hidden");
@@ -1359,7 +1520,7 @@
     document.querySelectorAll("[data-close-modal]").forEach((btn) => {
       btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
     });
-    for (const modalEl of [els.profileModal, els.deleteModal, els.settingsModal, els.usageImportModal]) {
+    for (const modalEl of [els.profileModal, els.deleteModal, els.settingsModal]) {
       modalEl.addEventListener("click", (e) => {
         if (e.target === modalEl) modalEl.classList.add("hidden");
       });
@@ -1476,39 +1637,28 @@
       if (prof) startCodexDeviceLogin(prof, state.codexMethod);
     });
 
-    // Codex 额度刷新与剪贴板导入弹窗事件
-    els.refreshCodexQuotaBtn.addEventListener("click", () => refreshCodexQuota(true));
-    els.usageModalOpenPageBtn.addEventListener("click", async () => {
-      if (!state.usageImportProfileId) return;
-      const res = await api().open_usage_page(state.usageImportProfileId);
-      showToast(res.message, res.ok ? "info" : "error", 4200);
+    // Codex 主台折叠、额度刷新与安全回焦触发事件
+    els.dashDesktopActionBtn.addEventListener("click", triggerCodexDesktopRestart);
+    els.refreshCodexQuotaBtn.addEventListener("click", () => refreshCodexQuota({ manual: true }));
+    els.miniRefreshQuotaBtn.addEventListener("click", () => refreshCodexQuota({ manual: true }));
+    els.collapseDashBtn.addEventListener("click", () => {
+      state.dashboardCollapsed = true;
+      localStorage.setItem("edgepod_dash_collapsed", "1");
+      renderCodexDashboard();
     });
-    els.usageReadClipboardBtn.addEventListener("click", async () => {
-      const clip = await api().read_clipboard_text();
-      if (clip?.ok) {
-        els.usageImportTextarea.value = clip.text || "";
-        els.usageImportError.classList.add("hidden");
-        showToast("已读取剪贴板文本", "info", 1800);
-      } else {
-        showToast(clip?.message || "读取剪贴板失败", "error");
-      }
+    els.expandDashBtn.addEventListener("click", () => {
+      state.dashboardCollapsed = false;
+      localStorage.setItem("edgepod_dash_collapsed", "0");
+      renderCodexDashboard();
     });
-    els.usageImportSubmitBtn.addEventListener("click", async () => {
-      if (!state.usageImportProfileId) return;
-      const text = els.usageImportTextarea.value.trim();
-      const res = await api().import_usage_from_clipboard(state.usageImportProfileId, text);
-      if (!res || !res.ok) {
-        els.usageImportError.textContent = res?.message || "无法解析该文本";
-        els.usageImportError.classList.remove("hidden");
-        return;
+    window.addEventListener("focus", () => {
+      if (!state.data?.settings?.quota_refresh_on_focus) return;
+      if (!state.data?.codex_exe || state.quotaAutoPausedByError) return;
+      // 窗口回焦冷却：严格要求距上次查询 >= 15 分钟
+      const minFocusGapMs = 15 * 60 * 1000;
+      if (state.lastQuotaQueryMs > 0 && Date.now() - state.lastQuotaQueryMs >= minFocusGapMs) {
+        refreshCodexQuota({ manual: false, force: false });
       }
-      if (res.state) {
-        state.data = res.state;
-        renderAll();
-      }
-      closeModal("usageImportModal");
-      showToast(res.message, "success", 3800);
-      setStatus(res.message);
     });
 
     // 全局即时悬浮提示（支持所有带 data-tip 的图标按钮与操作按钮）

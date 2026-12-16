@@ -23,8 +23,10 @@ Windows 11 轻量 **Microsoft Edge 多配置隔离启动器**（绿色便携版�
 - **运行状态监控与优雅关闭**：基于 Win32 `NtQueryInformationProcess` 精确匹配每个 `--user-data-dir` 的运行状态与窗口数；关闭时仅向对应 Edge 顶层窗口发送标准 `WM_CLOSE` 消息让浏览器正常保存数据退出，**绝不强杀进程**。
 - **Codex 双模式一键登录联动、额度状态查询 & 桌面端优雅重启**：
   - **浏览器 OAuth（默认 · 全账号通用）+ 设备码（备选）**：点击任意配置卡片上的「登录 Codex」，默认通过官方 `codex app-server`（`account/login/start`）获取标准浏览器 OAuth 授权链接并直接用**该配置对应的隔离 Edge**打开（不弹窗干扰系统默认浏览器、无需输入设备码，兼容关闭了设备码的 Team / Business / Plus / Pro 全类型账号）；弹窗顶部亦可一键切换为「设备码登录」（`codex login --device-auth`）。全程共用同一套 `~/.codex` 工作环境、规则、Skills 与插件。
-  - **当前 Codex 额度查询与卡片快照**：通过官方 `codex app-server`（不可用时自动优雅降级为 `codex login status`）查询当前生效账号的登录状态、套餐类型、5 小时/周限额及重置时间，自动缓存到对应配置卡片并标出 **「⚡ 当前 Codex 生效」**，按本地时间实时推算剩余重置倒计时或「已过重置时间」。
-  - **查额度与剪贴板导入**：每张卡片提供「查额度」按钮（在对应隔离 Edge 打开 `https://chatgpt.com/codex/settings/usage`）与「导入额度」按钮（从剪贴板解析手动复制的中英文 Usage 页面文本更新卡片快照；绝不读取 Edge 内部数据，也不开启调试端口）。
+  - **图形化 Codex 状态主台 & 低风控查询策略**：
+    - 顶部提供可折叠的图形化主台，通过双 SVG 环形仪表盘直观展示当前生效账号的 5 小时与 7 天周限额、重置倒计时、套餐徽标及 Codex 桌面端运行态与一键 `WM_CLOSE` 正常重启；
+    - 通过官方 `codex app-server`（始终 `refreshToken: false`，不可用时优雅降级为 `codex login status`）查询当前生效账号额度，自动缓存快照到对应配置卡片并标出 **「⚡ 当前 Codex 生效」**，按本机时钟每 30 秒纯本地推算倒计时或「已过重置时间」（0 网络请求）；
+    - 默认**关闭后台定时轮询**（仅在启动 / 完成登录或绑定 / 手动刷新时查询），内置 **30 秒手动防连点冷却**与异常自动停止轮询保护；设置中可选保守的 `15 / 30 / 60 分钟` 前台抖动定时（±15% 随机抖动，窗口最小化不触发）及 `≥ 15 分钟` 冷却的回焦补查。
   - **桌面端优雅重启**：自动探测本机 Codex 桌面端（`OpenAI.Codex`）运行状态，可一键通过 `WM_CLOSE` 正常关闭并重启 Codex 桌面端以加载新账号登录态（绝不强杀）。
 
 ## 隐私与防误删边界
@@ -66,7 +68,7 @@ uv run --group build python scripts/build_portable.py
 
 构建产物输出至 `dist/`：
 - `dist/EdgePod/` — 绿色便携文件夹
-- `dist/EdgePod-v1.2.0-win64-portable.zip` — Release 分发压缩包
+- `dist/EdgePod-v1.2.1-win64-portable.zip` — Release 分发压缩包
 - `dist/SHA256SUMS.txt` — 压缩包 SHA-256 校验值
 
 > 如需无依赖的经典 `tkinter` 界面，可运行 `python main.py --tk`。
@@ -89,8 +91,8 @@ EdgePod/
 │   ├── safety.py              # 本地目录删除防误删安全校验
 │   ├── win_process.py         # Win32 进程探测、优雅关闭与回收站删除
 │   ├── shortcut.py            # 桌面路径解析与 .lnk 快捷方式生成
-│   ├── codex_integration.py   # Codex CLI 设备码联动与桌面端优雅重启
-│   ├── codex_quota.py         # Codex 官方额度查询、降级与 Usage 剪贴板解析
+│   ├── codex_integration.py   # Codex CLI 双模式登录联动与桌面端优雅重启
+│   ├── codex_quota.py         # Codex 官方额度查询与优雅降级
 │   ├── web_api.py             # WebView2 前端与 Python 核心桥接层
 │   ├── gui.py                 # 兼容保留的经典 tkinter 界面
 │   └── web/                   # 现代 Windows 11 Fluent 前端（HTML/CSS/JS）

@@ -185,6 +185,8 @@ class AppSettings:
     auto_refresh_seconds: int = DEFAULT_REFRESH_SECONDS
     theme: str = "system"  # "system" | "light" | "dark"
     active_codex_profile_id: str = ""
+    quota_refresh_minutes: int = 0  # 0=关闭(仅手动+关键事件), 15, 30, 60
+    quota_refresh_on_focus: bool = False  # 窗口重新聚焦冷却刷新（默认关闭，冷却 >= 15 分钟）
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -194,6 +196,8 @@ class AppSettings:
             "auto_refresh_seconds": self.auto_refresh_seconds,
             "theme": self.theme,
             "active_codex_profile_id": self.active_codex_profile_id,
+            "quota_refresh_minutes": self.quota_refresh_minutes,
+            "quota_refresh_on_focus": bool(self.quota_refresh_on_focus),
         }
 
     @classmethod
@@ -211,6 +215,16 @@ class AppSettings:
         raw_theme = str(data.get("theme") or "system").strip().lower()
         theme = raw_theme if raw_theme in ("system", "light", "dark") else "system"
         active_codex_profile_id = str(data.get("active_codex_profile_id") or "").strip()
+
+        raw_quota_mins = data.get("quota_refresh_minutes", 0)
+        try:
+            q_mins = int(raw_quota_mins)
+            if q_mins not in (0, 15, 30, 60):
+                q_mins = 0 if q_mins <= 0 else (15 if q_mins <= 20 else (30 if q_mins <= 45 else 60))
+        except (TypeError, ValueError):
+            q_mins = 0
+
+        q_focus = bool(data.get("quota_refresh_on_focus", False))
         return cls(
             profiles_root=root or DEFAULT_PROFILES_ROOT,
             edge_exe=edge_exe,
@@ -218,6 +232,8 @@ class AppSettings:
             auto_refresh_seconds=refresh,
             theme=theme,
             active_codex_profile_id=active_codex_profile_id,
+            quota_refresh_minutes=q_mins,
+            quota_refresh_on_focus=q_focus,
         )
 
 

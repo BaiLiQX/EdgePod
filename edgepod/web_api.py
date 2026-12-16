@@ -7,6 +7,7 @@ from ctypes import wintypes
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any
 
 from . import __version__
@@ -18,9 +19,7 @@ from .codex_integration import (
     restart_codex_desktop,
 )
 from .codex_quota import (
-    CODEX_USAGE_URL,
     CodexActiveQuotaResult,
-    parse_usage_clipboard_text,
     query_codex_active_status,
 )
 from .edge_args import build_command_preview, find_edge_executable
@@ -48,6 +47,7 @@ from .win_process import (
 
 CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
+MIN_QUOTA_REFRESH_COOLDOWN_SEC = 30.0
 
 
 def _set_windows_clipboard(text: str) -> None:
@@ -98,46 +98,6 @@ def _set_windows_clipboard(text: str) -> None:
         user32.CloseClipboard()
 
 
-def _get_windows_clipboard() -> str:
-    """使用 Win32 API 读取剪贴板 Unicode 文本。"""
-    if os.name != "nt":  # pragma: no cover
-        return ""
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-    user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
-    user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
-    user32.OpenClipboard.argtypes = [wintypes.HWND]
-    user32.OpenClipboard.restype = wintypes.BOOL
-    user32.GetClipboardData.argtypes = [wintypes.UINT]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    user32.CloseClipboard.argtypes = []
-    user32.CloseClipboard.restype = wintypes.BOOL
-
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = wintypes.LPVOID
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalUnlock.restype = wintypes.BOOL
-
-    if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
-        return ""
-    if not user32.OpenClipboard(None):
-        raise OSError("无法打开系统剪贴板。")
-    try:
-        handle = user32.GetClipboardData(CF_UNICODETEXT)
-        if not handle:
-            return ""
-        ptr = kernel32.GlobalLock(handle)
-        if not ptr:
-            return ""
-        try:
-            return ctypes.wstring_at(ptr)
-        finally:
-            kernel32.GlobalUnlock(handle)
-    finally:
-        user32.CloseClipboard()
-
-
 class LauncherApi:
     """暴露给 WebView2 前端的桥接 API（内部状态全部使用下划线前缀，避免 pywebview 递归序列化）。"""
 
@@ -149,6 +109,8 @@ class LauncherApi:
         self._config: AppConfig = self._load_initial_config()
         self._codex_login = CodexDeviceLoginManager()
         self._last_codex_quota: dict[str, Any] | None = None
+        self._last_quota_query_mono: float = 0.0
+        self._last_quota_query_iso: str = ""
         self._matched_codex_profile_id: str = self._config.settings.active_codex_profile_id
 
     def _attach_window(self, window: Any) -> None:
@@ -224,8 +186,8 @@ class LauncherApi:
             "detected_codex": detected_codex or "",
             "codex_desktop": codex_desktop.to_dict(),
             "codex_quota": self._last_codex_quota,
+            "last_quota_query_at": self._last_quota_query_iso,
             "matched_codex_profile_id": active_codex_id,
-            "codex_usage_url": CODEX_USAGE_URL,
             "settings": self._config.settings.to_dict(),
             "profiles": items,
             "load_warning": self._load_warning,
@@ -622,6 +584,8 @@ class LauncherApi:
         codex_exe = str(payload.get("codex_exe") or "").strip().strip('"')
         raw_refresh = payload.get("auto_refresh_seconds", 3)
         raw_theme = str(payload.get("theme") or "system").strip().lower()
+        raw_quota_mins = payload.get("quota_refresh_minutes", 0)
+        quota_on_focus = bool(payload.get("quota_refresh_on_focus", False))
 
         errors: list[str] = []
         if not root or not os.path.isabs(root):
@@ -638,6 +602,14 @@ class LauncherApi:
             errors.append("自动刷新间隔必须是 0 到 60 之间的整数。")
             refresh = 3
 
+        try:
+            quota_mins = int(raw_quota_mins)
+            if quota_mins not in (0, 15, 30, 60):
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append("Codex 额度定时刷新仅支持 关闭 / 15 / 30 / 60 分钟。")
+            quota_mins = 0
+
         theme = raw_theme if raw_theme in ("system", "light", "dark") else "system"
         if errors:
             return {"ok": False, "errors": errors}
@@ -651,6 +623,8 @@ class LauncherApi:
                 auto_refresh_seconds=refresh,
                 theme=theme,
                 active_codex_profile_id=prev_active,
+                quota_refresh_minutes=quota_mins,
+                quota_refresh_on_focus=quota_on_focus,
             )
             try:
                 self._save_locked()
@@ -785,14 +759,35 @@ class LauncherApi:
             "desktop": get_codex_desktop_status(check_installed=False).to_dict(),
         }
 
-    # ---- Codex 额度查询、Usage 页面打开与剪贴板额度导入 ----
+    # ---- Codex 额度查询与卡片关联（内置 30 秒防连点冷却） ----
 
-    def refresh_codex_quota(self, prefer_profile_id: str = "") -> dict[str, Any]:
+    def refresh_codex_quota(
+        self,
+        prefer_profile_id: str = "",
+        force: bool = False,
+    ) -> dict[str, Any]:
+        now_mono = time.monotonic()
         with self._lock:
+            elapsed = now_mono - self._last_quota_query_mono
+            if (
+                not force
+                and self._last_quota_query_mono > 0
+                and elapsed < MIN_QUOTA_REFRESH_COOLDOWN_SEC
+            ):
+                remain = int(MIN_QUOTA_REFRESH_COOLDOWN_SEC - elapsed + 0.99)
+                return {
+                    "ok": False,
+                    "throttled": True,
+                    "cooldown_remaining": remain,
+                    "message": f"为降低账号风控风险，请等待 {remain} 秒后再刷新额度。",
+                    "codex_quota": self._last_codex_quota,
+                }
             codex_exe = self._current_codex_exe_locked()
 
         result = query_codex_active_status(codex_exe)
         with self._lock:
+            self._last_quota_query_mono = time.monotonic()
+            self._last_quota_query_iso = utc_now_iso()
             matched_id = self._apply_codex_quota_locked(
                 result,
                 prefer_profile_id=(prefer_profile_id or "").strip(),
@@ -801,6 +796,8 @@ class LauncherApi:
 
         return {
             "ok": result.ok,
+            "throttled": False,
+            "cooldown_remaining": int(MIN_QUOTA_REFRESH_COOLDOWN_SEC),
             "codex_quota": result.to_dict(),
             "matched_profile_id": matched_id,
             "message": result.status_text,
@@ -816,6 +813,8 @@ class LauncherApi:
 
         result = query_codex_active_status(codex_exe)
         with self._lock:
+            self._last_quota_query_mono = time.monotonic()
+            self._last_quota_query_iso = utc_now_iso()
             if result.logged_in:
                 self._apply_codex_quota_locked(result, prefer_profile_id=prof.id)
             else:
@@ -832,98 +831,6 @@ class LauncherApi:
             "message": f"已将当前 Codex 生效账号关联至「{prof.name}」。",
             "state": state,
         }
-
-    def open_usage_page(self, profile_id: str) -> dict[str, Any]:
-        with self._lock:
-            prof = self._find_profile_locked(profile_id)
-            edge_exe = self._current_edge_exe_locked()
-
-        if prof is None:
-            return {"ok": False, "message": "未找到对应配置。"}
-        if not edge_exe:
-            return {
-                "ok": False,
-                "message": "未能自动检测到 Microsoft Edge，请先在「设置」中指定 msedge.exe 路径。",
-            }
-
-        try:
-            launch_edge_profile(
-                prof,
-                edge_exe,
-                override_url=CODEX_USAGE_URL,
-                force_normal_window=True,
-            )
-        except Exception as exc:
-            return {"ok": False, "message": f"打开 Usage 页面失败：{exc}"}
-
-        return {
-            "ok": True,
-            "url": CODEX_USAGE_URL,
-            "message": f"已在「{prof.name}」隔离 Edge 打开 Codex Usage 页面；复制页面额度文本后点击「导入额度」即可更新卡片。",
-        }
-
-    def import_usage_from_clipboard(
-        self,
-        profile_id: str,
-        raw_text: str = "",
-    ) -> dict[str, Any]:
-        with self._lock:
-            prof = self._find_profile_locked(profile_id)
-        if prof is None:
-            return {"ok": False, "message": "未找到对应配置。"}
-
-        text = (raw_text or "").strip()
-        if not text:
-            try:
-                text = _get_windows_clipboard()
-            except Exception as exc:
-                return {"ok": False, "message": f"读取剪贴板失败：{exc}"}
-
-        try:
-            snapshot = parse_usage_clipboard_text(text)
-        except ValueError as exc:
-            return {"ok": False, "code": "parse_failed", "message": str(exc)}
-
-        with self._lock:
-            target = self._find_profile_locked(profile_id)
-            if target is None:
-                return {"ok": False, "message": "未找到对应配置。"}
-            prev = target.quota_snapshot
-            if prev is not None:
-                if not snapshot.plan_type and prev.plan_type:
-                    snapshot.plan_type = prev.plan_type
-                if not snapshot.account_email and prev.account_email:
-                    snapshot.account_email = prev.account_email
-            elif target.codex_account_email:
-                snapshot.account_email = target.codex_account_email
-
-            target.quota_snapshot = snapshot
-            try:
-                self._save_locked()
-            except Exception as exc:
-                return {"ok": False, "message": f"保存额度快照失败：{exc}"}
-            state = self._serialize_state_locked(include_runtime=True)
-
-        parts: list[str] = []
-        if snapshot.primary and snapshot.primary.used_percent is not None:
-            rem5 = max(0, round(100 - snapshot.primary.used_percent))
-            parts.append(f"5h 剩余 {rem5}%")
-        if snapshot.secondary and snapshot.secondary.used_percent is not None:
-            rem7 = max(0, round(100 - snapshot.secondary.used_percent))
-            parts.append(f"周剩余 {rem7}%")
-        summary = " · ".join(parts) if parts else "已记录重置时间"
-        return {
-            "ok": True,
-            "message": f"已更新「{prof.name}」额度快照（{summary}）。",
-            "snapshot": snapshot.to_dict(),
-            "state": state,
-        }
-
-    def read_clipboard_text(self) -> dict[str, Any]:
-        try:
-            return {"ok": True, "text": _get_windows_clipboard()}
-        except Exception as exc:
-            return {"ok": False, "text": "", "message": str(exc)}
 
     def copy_to_clipboard(self, text: str) -> dict[str, Any]:
         try:
