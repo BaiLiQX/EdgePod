@@ -10,6 +10,13 @@ import threading
 from typing import Any
 
 from . import __version__
+from .codex_integration import (
+    CodexDeviceLoginManager,
+    find_codex_cli,
+    get_codex_desktop_status,
+    launch_codex_desktop,
+    restart_codex_desktop,
+)
 from .edge_args import build_command_preview, find_edge_executable
 from .models import (
     AppConfig,
@@ -94,9 +101,13 @@ class LauncherApi:
         self._window: Any = None
         self._load_warning: str = ""
         self._config: AppConfig = self._load_initial_config()
+        self._codex_login = CodexDeviceLoginManager()
 
     def _attach_window(self, window: Any) -> None:
         self._window = window
+
+    def _cleanup(self) -> None:
+        self._codex_login.cancel()
 
     def _load_initial_config(self) -> AppConfig:
         try:
@@ -120,6 +131,9 @@ class LauncherApi:
     def _current_edge_exe_locked(self) -> str | None:
         return find_edge_executable(self._config.settings.edge_exe)
 
+    def _current_codex_exe_locked(self) -> str | None:
+        return find_codex_cli(self._config.settings.codex_exe)
+
     def _serialize_status(self, st: ProfileRuntimeStatus, data_dir: str) -> dict[str, Any]:
         return {
             "running": st.running,
@@ -133,6 +147,9 @@ class LauncherApi:
     def _serialize_state_locked(self, *, include_runtime: bool = True) -> dict[str, Any]:
         edge_exe = self._current_edge_exe_locked()
         detected_edge = find_edge_executable("")
+        codex_exe = self._current_codex_exe_locked()
+        detected_codex = find_codex_cli("")
+        codex_desktop = get_codex_desktop_status(check_installed=True)
         statuses = (
             query_profiles_runtime_status(self._config.profiles)
             if include_runtime
@@ -153,6 +170,9 @@ class LauncherApi:
             "app_dir": str(app_base_dir()),
             "edge_exe": edge_exe or "",
             "detected_edge": detected_edge or "",
+            "codex_exe": codex_exe or "",
+            "detected_codex": detected_codex or "",
+            "codex_desktop": codex_desktop.to_dict(),
             "settings": self._config.settings.to_dict(),
             "profiles": items,
             "load_warning": self._load_warning,
@@ -168,6 +188,7 @@ class LauncherApi:
         with self._lock:
             profiles = list(self._config.profiles)
         statuses = query_profiles_runtime_status(profiles)
+        codex_desktop = get_codex_desktop_status(check_installed=False)
         mapped = {
             prof.id: self._serialize_status(
                 statuses.get(prof.id, ProfileRuntimeStatus()),
@@ -175,7 +196,7 @@ class LauncherApi:
             )
             for prof in profiles
         }
-        return {"ok": True, "statuses": mapped}
+        return {"ok": True, "statuses": mapped, "codex_desktop": codex_desktop.to_dict()}
 
     def suggest_dir(self, name: str, exclude_id: str = "") -> dict[str, Any]:
         with self._lock:
@@ -471,6 +492,7 @@ class LauncherApi:
     def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         root = str(payload.get("profiles_root") or "").strip()
         edge_exe = str(payload.get("edge_exe") or "").strip().strip('"')
+        codex_exe = str(payload.get("codex_exe") or "").strip().strip('"')
         raw_refresh = payload.get("auto_refresh_seconds", 3)
         raw_theme = str(payload.get("theme") or "system").strip().lower()
 
@@ -479,6 +501,8 @@ class LauncherApi:
             errors.append("默认数据根目录必须是有效的绝对路径。")
         if edge_exe and not os.path.isfile(edge_exe):
             errors.append(f"找不到指定的 Edge 文件：{edge_exe}")
+        if codex_exe and not os.path.isfile(codex_exe):
+            errors.append(f"找不到指定的 Codex CLI 文件：{codex_exe}")
         try:
             refresh = int(raw_refresh)
             if refresh < 0 or refresh > 60:
@@ -495,6 +519,7 @@ class LauncherApi:
             self._config.settings = AppSettings(
                 profiles_root=os.path.normpath(root),
                 edge_exe=os.path.normpath(edge_exe) if edge_exe else "",
+                codex_exe=os.path.normpath(codex_exe) if codex_exe else "",
                 auto_refresh_seconds=refresh,
                 theme=theme,
             )
@@ -560,6 +585,76 @@ class LauncherApi:
             return {"ok": True, "path": os.path.normpath(str(result[0]))}
         return {"ok": False, "path": ""}
 
+    def pick_codex_exe(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False, "path": ""}
+        import webview
+
+        detected = find_codex_cli("")
+        directory = str(Path(detected).parent) if detected else ""
+        result = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=directory,
+            file_types=("Codex CLI (codex.exe;codex.cmd)", "可执行文件 (*.exe;*.cmd)"),
+        )
+        if result and len(result) > 0:
+            return {"ok": True, "path": os.path.normpath(str(result[0]))}
+        return {"ok": False, "path": ""}
+
+    # ---- Codex 设备码登录联动与 Codex 桌面端管理 ----
+
+    def start_codex_device_login(self, profile_id: str) -> dict[str, Any]:
+        with self._lock:
+            prof = self._find_profile_locked(profile_id)
+            edge_exe = self._current_edge_exe_locked()
+            codex_exe = self._current_codex_exe_locked()
+
+        if prof is None:
+            return {"ok": False, "message": "未找到对应的 Edge 隔离配置。"}
+        if not edge_exe:
+            return {
+                "ok": False,
+                "message": "未能检测到 Microsoft Edge，请先在「设置」中指定 msedge.exe 路径。",
+            }
+        if not codex_exe:
+            return {
+                "ok": False,
+                "message": "未能检测到本机 codex CLI，请确认已安装 Codex 或在「设置」中手动指定 codex.exe 路径。",
+            }
+
+        return self._codex_login.start(
+            profile=prof,
+            edge_exe=edge_exe,
+            codex_exe=codex_exe,
+            copy_clipboard_fn=_set_windows_clipboard,
+        )
+
+    def get_codex_login_status(self, session_id: str = "") -> dict[str, Any]:
+        return self._codex_login.get_status(session_id)
+
+    def reopen_codex_auth_page(self) -> dict[str, Any]:
+        return self._codex_login.reopen_in_edge()
+
+    def cancel_codex_device_login(self) -> dict[str, Any]:
+        return self._codex_login.cancel()
+
+    def get_codex_desktop_info(self) -> dict[str, Any]:
+        st = get_codex_desktop_status(check_installed=True)
+        return {"ok": True, "desktop": st.to_dict()}
+
+    def restart_codex_desktop_app(self) -> dict[str, Any]:
+        res = restart_codex_desktop(wait_timeout=10.0)
+        res["desktop"] = get_codex_desktop_status(check_installed=False).to_dict()
+        return res
+
+    def launch_codex_desktop_app(self) -> dict[str, Any]:
+        ok, msg = launch_codex_desktop()
+        return {
+            "ok": ok,
+            "message": msg,
+            "desktop": get_codex_desktop_status(check_installed=False).to_dict(),
+        }
+
     def copy_to_clipboard(self, text: str) -> dict[str, Any]:
         try:
             _set_windows_clipboard(str(text or ""))
@@ -613,6 +708,7 @@ def run_webview_app(store: ConfigStore | None = None, *, debug: bool = False) ->
         background_color="#F3F6FA",
     )
     api._attach_window(window)
+    window.events.closed += api._cleanup
 
     webview.start(
         gui="edgechromium",

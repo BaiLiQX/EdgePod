@@ -13,6 +13,10 @@
     dirUnlocked: true,
     deleteTarget: null,
     deleteSafety: null,
+    codexSessionId: "",
+    codexProfileId: "",
+    codexPollTimer: null,
+    codexRestartBusy: false,
   };
 
   const els = {
@@ -77,14 +81,43 @@
     settingsForm: document.getElementById("settingsForm"),
     setRootDir: document.getElementById("setRootDir"),
     setEdgeExe: document.getElementById("setEdgeExe"),
+    setCodexExe: document.getElementById("setCodexExe"),
     setRefreshSec: document.getElementById("setRefreshSec"),
     setTheme: document.getElementById("setTheme"),
     setConfigPath: document.getElementById("setConfigPath"),
     detectedEdgeHint: document.getElementById("detectedEdgeHint"),
+    detectedCodexHint: document.getElementById("detectedCodexHint"),
     browseRootBtn: document.getElementById("browseRootBtn"),
     browseEdgeBtn: document.getElementById("browseEdgeBtn"),
+    browseCodexBtn: document.getElementById("browseCodexBtn"),
     openConfigDirBtn: document.getElementById("openConfigDirBtn"),
     settingsErrors: document.getElementById("settingsErrors"),
+
+    // Codex 工具栏与设备码弹窗
+    codexDesktopBar: document.getElementById("codexDesktopBar"),
+    codexDesktopDot: document.getElementById("codexDesktopDot"),
+    codexDesktopLabel: document.getElementById("codexDesktopLabel"),
+    codexDesktopActionBtn: document.getElementById("codexDesktopActionBtn"),
+    codexModal: document.getElementById("codexModal"),
+    codexModalSubtitle: document.getElementById("codexModalSubtitle"),
+    codexCloseIconBtn: document.getElementById("codexCloseIconBtn"),
+    codexStatusCard: document.getElementById("codexStatusCard"),
+    codexStatusSpinner: document.getElementById("codexStatusSpinner"),
+    codexStatusTitle: document.getElementById("codexStatusTitle"),
+    codexStatusMessage: document.getElementById("codexStatusMessage"),
+    codexCodeSection: document.getElementById("codexCodeSection"),
+    codexCopiedPill: document.getElementById("codexCopiedPill"),
+    codexCodeText: document.getElementById("codexCodeText"),
+    codexCopyCodeBtn: document.getElementById("codexCopyCodeBtn"),
+    codexUrlText: document.getElementById("codexUrlText"),
+    codexReopenEdgeBtn: document.getElementById("codexReopenEdgeBtn"),
+    codexDesktopCard: document.getElementById("codexDesktopCard"),
+    codexDesktopCardTitle: document.getElementById("codexDesktopCardTitle"),
+    codexDesktopCardDesc: document.getElementById("codexDesktopCardDesc"),
+    codexModalRestartBtn: document.getElementById("codexModalRestartBtn"),
+    codexLogBox: document.getElementById("codexLogBox"),
+    codexRetryBtn: document.getElementById("codexRetryBtn"),
+    codexCancelBtn: document.getElementById("codexCancelBtn"),
   };
 
   function api() {
@@ -176,6 +209,10 @@
             prof.runtime = res.statuses[prof.id];
           }
         }
+        if (res.codex_desktop) {
+          state.data.codex_desktop = res.codex_desktop;
+          renderCodexDesktopBar();
+        }
         renderCountsAndList();
         if (manual) {
           const running = state.data.profiles.filter((p) => p.runtime?.running).length;
@@ -214,7 +251,26 @@
     }
 
     updateViewButtons();
+    renderCodexDesktopBar();
     renderCountsAndList();
+  }
+
+  function renderCodexDesktopBar() {
+    const dt = state.data?.codex_desktop;
+    if (!dt || !dt.installed) {
+      els.codexDesktopBar.classList.add("hidden");
+      return;
+    }
+    els.codexDesktopBar.classList.remove("hidden");
+    els.codexDesktopDot.classList.toggle("running", Boolean(dt.running));
+    if (dt.running) {
+      els.codexDesktopLabel.textContent = "Codex 桌面端运行中";
+      els.codexDesktopActionBtn.textContent = state.codexRestartBusy ? "重启中…" : "正常重启";
+    } else {
+      els.codexDesktopLabel.textContent = "Codex 桌面端未运行";
+      els.codexDesktopActionBtn.textContent = state.codexRestartBusy ? "启动中…" : "打开";
+    }
+    els.codexDesktopActionBtn.disabled = state.codexRestartBusy;
   }
 
   function updateViewButtons() {
@@ -285,6 +341,7 @@
           </div>
           <div class="card-actions-right">
             <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">启动</button>
+            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" title="通过设备码登录 Codex（使用此隔离 Edge 打开授权页，保持 .codex 配置一致）">登录 Codex</button>
             ${closeBtn}
             ${renderIconActionButtons(p.id)}
           </div>
@@ -325,6 +382,7 @@
               <svg class="icon-xs" viewBox="0 0 20 20" fill="currentColor"><path d="M6.5 4.2a1 1 0 0 1 1.52-.85l8.4 5.8a1 1 0 0 1 0 1.7l-8.4 5.8A1 1 0 0 1 6.5 15.8V4.2Z"/></svg>
               <span>${running ? "打开/新建" : "启动 Edge"}</span>
             </button>
+            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" title="调用 codex login --device-auth 并用此隔离 Edge 打开授权页">登录 Codex</button>
             ${closeBtn}
           </div>
           <div class="card-actions-right">
@@ -478,6 +536,165 @@
 
     if (action === "delete") {
       await openDeleteModal(prof);
+      return;
+    }
+
+    if (action === "codex-login") {
+      await startCodexDeviceLogin(prof);
+    }
+  }
+
+  // ---- Codex 设备码登录与桌面端重启 ----
+  function stopCodexPoll() {
+    if (state.codexPollTimer) {
+      clearInterval(state.codexPollTimer);
+      state.codexPollTimer = null;
+    }
+  }
+
+  async function startCodexDeviceLogin(prof) {
+    stopCodexPoll();
+    state.codexProfileId = prof.id;
+    state.codexSessionId = "";
+
+    els.codexModalSubtitle.textContent = `使用「${prof.name}」隔离 Edge 完成授权 · 原有 .codex 工作环境与配置保持不变`;
+    els.codexCodeSection.classList.add("hidden");
+    els.codexDesktopCard.classList.add("hidden");
+    els.codexLogBox.classList.add("hidden");
+    els.codexRetryBtn.classList.add("hidden");
+    els.codexStatusCard.className = "codex-status-card starting";
+    els.codexStatusSpinner.classList.remove("hidden");
+    els.codexStatusTitle.textContent = "正在获取一次性设备码…";
+    els.codexStatusMessage.textContent = "正在调用本机 codex login --device-auth…";
+    els.codexCancelBtn.textContent = "取消登录";
+    els.codexModal.classList.remove("hidden");
+
+    const res = await api().start_codex_device_login(prof.id);
+    if (!res || !res.ok) {
+      els.codexStatusCard.className = "codex-status-card failed";
+      els.codexStatusSpinner.classList.add("hidden");
+      els.codexStatusTitle.textContent = "无法启动 Codex 设备码登录";
+      els.codexStatusMessage.textContent = res?.message || res?.session?.message || "未知错误";
+      els.codexCancelBtn.textContent = "关闭";
+      els.codexRetryBtn.classList.remove("hidden");
+      return;
+    }
+
+    state.codexSessionId = res.session.session_id;
+    renderCodexSession(res.session);
+    state.codexPollTimer = setInterval(pollCodexLogin, 600);
+  }
+
+  async function pollCodexLogin() {
+    if (!state.codexSessionId) {
+      stopCodexPoll();
+      return;
+    }
+    const res = await api().get_codex_login_status(state.codexSessionId);
+    if (!res || !res.ok || !res.session) {
+      stopCodexPoll();
+      return;
+    }
+    renderCodexSession(res.session);
+    if (["succeeded", "failed", "cancelled"].includes(res.session.status)) {
+      stopCodexPoll();
+      if (res.session.status === "succeeded") {
+        showToast(`Codex 已切换登录至「${res.session.profile_name}」`, "success", 4200);
+        setStatus(res.session.message);
+      }
+      refreshStatuses(false);
+    }
+  }
+
+  function renderCodexSession(sess) {
+    const st = sess.status;
+    els.codexStatusCard.className = `codex-status-card ${st}`;
+    els.codexStatusMessage.textContent = sess.message || "";
+
+    const active = st === "starting" || st === "awaiting_auth";
+    els.codexStatusSpinner.classList.toggle("hidden", !active);
+
+    const titles = {
+      starting: "正在获取一次性设备码…",
+      awaiting_auth: "等待在隔离 Edge 中确认授权…",
+      succeeded: "Codex 设备码授权成功",
+      failed: "Codex 登录未完成",
+      cancelled: "已取消登录",
+    };
+    els.codexStatusTitle.textContent = titles[st] || st;
+    els.codexCancelBtn.textContent = active ? "取消登录" : "关闭";
+    els.codexRetryBtn.classList.toggle("hidden", active);
+
+    if (sess.user_code || sess.verification_url) {
+      els.codexCodeSection.classList.remove("hidden");
+      els.codexCodeText.textContent = sess.user_code || "----";
+      els.codexCopiedPill.classList.toggle("hidden", !sess.code_copied);
+      els.codexUrlText.textContent = sess.verification_url || "";
+      els.codexUrlText.title = sess.verification_url || "";
+    }
+
+    if (st === "succeeded") {
+      const dt = sess.desktop || state.data?.codex_desktop;
+      if (dt && dt.installed) {
+        els.codexDesktopCard.classList.remove("hidden");
+        if (dt.running) {
+          els.codexDesktopCardTitle.textContent = "Codex 桌面端正在运行";
+          els.codexDesktopCardDesc.textContent = "建议立即正常重启 Codex 桌面端以加载新账号登录态（通过 WM_CLOSE 正常关闭再启动，绝不强杀进程）。";
+          els.codexModalRestartBtn.textContent = state.codexRestartBusy ? "正在重启 Codex…" : "正常重启 Codex 桌面端";
+        } else {
+          els.codexDesktopCardTitle.textContent = "Codex 桌面端当前未运行";
+          els.codexDesktopCardDesc.textContent = "可直接启动 Codex 桌面端以使用刚刚授权的新账号。";
+          els.codexModalRestartBtn.textContent = state.codexRestartBusy ? "正在启动 Codex…" : "打开 Codex 桌面端";
+        }
+        els.codexModalRestartBtn.disabled = state.codexRestartBusy;
+      } else {
+        els.codexDesktopCard.classList.add("hidden");
+      }
+    } else {
+      els.codexDesktopCard.classList.add("hidden");
+    }
+
+    if (st === "failed" && sess.output_excerpt) {
+      els.codexLogBox.textContent = sess.output_excerpt;
+      els.codexLogBox.classList.remove("hidden");
+    } else {
+      els.codexLogBox.classList.add("hidden");
+    }
+  }
+
+  async function closeCodexModal() {
+    const active = Boolean(state.codexPollTimer);
+    stopCodexPoll();
+    if (active) {
+      await api().cancel_codex_device_login();
+    }
+    state.codexSessionId = "";
+    els.codexModal.classList.add("hidden");
+  }
+
+  async function triggerCodexDesktopRestart() {
+    if (state.codexRestartBusy) return;
+    state.codexRestartBusy = true;
+    renderCodexDesktopBar();
+    els.codexModalRestartBtn.disabled = true;
+    els.codexModalRestartBtn.textContent = "正在正常重启 Codex…";
+    try {
+      const res = await api().restart_codex_desktop_app();
+      if (res.desktop && state.data) {
+        state.data.codex_desktop = res.desktop;
+      }
+      showToast(res.message, res.ok ? "success" : "warn", 4800);
+      setStatus(res.message);
+      setTimeout(() => refreshStatuses(false), 1200);
+    } finally {
+      state.codexRestartBusy = false;
+      renderCodexDesktopBar();
+      if (!els.codexDesktopCard.classList.contains("hidden") && state.data?.codex_desktop) {
+        els.codexModalRestartBtn.disabled = false;
+        els.codexModalRestartBtn.textContent = state.data.codex_desktop.running
+          ? "正常重启 Codex 桌面端"
+          : "打开 Codex 桌面端";
+      }
     }
   }
 
@@ -682,12 +899,16 @@
     const s = state.data.settings;
     els.setRootDir.value = s.profiles_root;
     els.setEdgeExe.value = s.edge_exe || "";
+    els.setCodexExe.value = s.codex_exe || "";
     els.setRefreshSec.value = String(s.auto_refresh_seconds ?? 3);
     els.setTheme.value = s.theme || "system";
     els.setConfigPath.value = state.data.config_path || "";
     els.detectedEdgeHint.textContent = state.data.detected_edge
       ? `自动探测结果：${state.data.detected_edge}`
       : "当前未自动探测到 msedge.exe，请点击右侧「浏览…」手动指定。";
+    els.detectedCodexHint.textContent = state.data.detected_codex
+      ? `自动探测结果：${state.data.detected_codex}`
+      : "当前未自动探测到 codex CLI（若不使用 Codex 设备码登录可留空）。";
     els.settingsErrors.classList.add("hidden");
     els.settingsErrors.textContent = "";
     els.settingsModal.classList.remove("hidden");
@@ -698,6 +919,7 @@
     const res = await api().save_settings({
       profiles_root: els.setRootDir.value.trim(),
       edge_exe: els.setEdgeExe.value.trim(),
+      codex_exe: els.setCodexExe.value.trim(),
       auto_refresh_seconds: Number(els.setRefreshSec.value),
       theme: els.setTheme.value,
     });
@@ -720,6 +942,10 @@
   }
 
   function closeAnyOpenModal() {
+    if (!els.codexModal.classList.contains("hidden")) {
+      closeCodexModal();
+      return true;
+    }
     for (const id of ["profileModal", "deleteModal", "settingsModal"]) {
       const m = document.getElementById(id);
       if (m && !m.classList.contains("hidden")) {
@@ -864,11 +1090,37 @@
       const res = await api().pick_edge_exe();
       if (res?.ok && res.path) els.setEdgeExe.value = res.path;
     });
+    els.browseCodexBtn.addEventListener("click", async () => {
+      const res = await api().pick_codex_exe();
+      if (res?.ok && res.path) els.setCodexExe.value = res.path;
+    });
     els.openConfigDirBtn.addEventListener("click", async () => {
       const res = await api().open_config_dir();
       if (!res.ok) showToast(res.message, "error");
     });
     els.settingsForm.addEventListener("submit", onSubmitSettingsForm);
+
+    // Codex 桌面端工具栏与设备码弹窗事件
+    els.codexDesktopActionBtn.addEventListener("click", triggerCodexDesktopRestart);
+    els.codexModalRestartBtn.addEventListener("click", triggerCodexDesktopRestart);
+    els.codexCloseIconBtn.addEventListener("click", closeCodexModal);
+    els.codexCancelBtn.addEventListener("click", closeCodexModal);
+    els.codexModal.addEventListener("click", (e) => {
+      if (e.target === els.codexModal) closeCodexModal();
+    });
+    els.codexCopyCodeBtn.addEventListener("click", async () => {
+      const code = els.codexCodeText.textContent || "";
+      const res = await api().copy_to_clipboard(code);
+      showToast(res.ok ? `设备码 ${code} 已复制` : res.message, res.ok ? "success" : "error");
+    });
+    els.codexReopenEdgeBtn.addEventListener("click", async () => {
+      const res = await api().reopen_codex_auth_page();
+      showToast(res.message, res.ok ? "success" : "error");
+    });
+    els.codexRetryBtn.addEventListener("click", () => {
+      const prof = findProfile(state.codexProfileId);
+      if (prof) startCodexDeviceLogin(prof);
+    });
 
     // 全局快捷键
     document.addEventListener("keydown", (e) => {

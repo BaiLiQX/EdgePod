@@ -21,6 +21,9 @@ Windows 11 轻量 **Microsoft Edge 多配置隔离启动器**（绿色便携版�
 - **一键快捷操作**：一键启动对应 Edge（支持双击卡片快速启动）、打开数据目录、生成 Windows 桌面 `.lnk` 快捷方式（兼容 OneDrive 桌面重定向）、复制完整启动命令。
 - **可选代理参数**：每个配置预留独立代理字段，留空不生效；填写如 `http://127.0.0.1:7890`、`socks5://127.0.0.1:1080` 时自动转为 `--proxy-server=...`，填写以 `--` 开头的完整参数时直接透传。
 - **运行状态监控与优雅关闭**：基于 Win32 `NtQueryInformationProcess` 精确匹配每个 `--user-data-dir` 的运行状态与窗口数；关闭时仅向对应 Edge 顶层窗口发送标准 `WM_CLOSE` 消息让浏览器正常保存数据退出，**绝不强杀进程**。
+- **Codex 设备码一键登录联动 & 桌面端优雅重启**：
+  - 点击任意配置卡片上的「登录 Codex」，自动调用官方 `codex login --device-auth`，实时捕获一次性设备码并复制到剪贴板，同时自动用**该配置对应的隔离 Edge** 打开设备码授权页（不改动配置原有的 `--app` 设置，继续共用同一套 `~/.codex` 工作环境、规则、Skills 与插件）。
+  - 自动探测本机 Codex 桌面端（`OpenAI.Codex`）运行状态，授权完成后可一键通过 `WM_CLOSE` 正常关闭并重启 Codex 桌面端以加载新账号登录态（绝不强杀）。
 
 ## 隐私与防误删边界
 
@@ -61,7 +64,7 @@ uv run --group build python scripts/build_portable.py
 
 构建产物输出至 `dist/`：
 - `dist/EdgePod/` — 绿色便携文件夹
-- `dist/EdgePod-v1.0.0-win64-portable.zip` — Release 分发压缩包
+- `dist/EdgePod-v1.1.0-win64-portable.zip` — Release 分发压缩包
 - `dist/SHA256SUMS.txt` — 压缩包 SHA-256 校验值
 
 > 如需无依赖的经典 `tkinter` 界面，可运行 `python main.py --tk`。
@@ -84,6 +87,7 @@ EdgePod/
 │   ├── safety.py              # 本地目录删除防误删安全校验
 │   ├── win_process.py         # Win32 进程探测、优雅关闭与回收站删除
 │   ├── shortcut.py            # 桌面路径解析与 .lnk 快捷方式生成
+│   ├── codex_integration.py   # Codex CLI 设备码联动与桌面端优雅重启
 │   ├── web_api.py             # WebView2 前端与 Python 核心桥接层
 │   ├── gui.py                 # 兼容保留的经典 tkinter 界面
 │   └── web/                   # 现代 Windows 11 Fluent 前端（HTML/CSS/JS）

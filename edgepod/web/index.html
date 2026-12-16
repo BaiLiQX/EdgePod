@@ -95,6 +95,11 @@
       </div>
 
       <div class="toolbar-right">
+        <div id="codexDesktopBar" class="codex-desktop-bar hidden">
+          <span class="codex-dot" id="codexDesktopDot"></span>
+          <span id="codexDesktopLabel">Codex 桌面端</span>
+          <button id="codexDesktopActionBtn" class="btn btn-subtle btn-xs" title="通过 WM_CLOSE 正常关闭并重启 Codex 桌面端（绝不强杀）">正常重启</button>
+        </div>
         <div class="view-switch" role="group" aria-label="视图切换">
           <button id="viewCardsBtn" class="view-btn active" title="卡片视图">
             <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -297,6 +302,15 @@
           <div class="field-hint" id="detectedEdgeHint"></div>
         </div>
 
+        <div class="form-row">
+          <label for="setCodexExe">Codex CLI 路径（留空自动探测，用于设备码登录）</label>
+          <div class="input-group">
+            <input id="setCodexExe" type="text" class="mono" placeholder="留空自动探测" />
+            <button type="button" id="browseCodexBtn" class="btn btn-subtle">浏览…</button>
+          </div>
+          <div class="field-hint" id="detectedCodexHint"></div>
+        </div>
+
         <div class="form-grid-2">
           <div class="form-row">
             <label for="setRefreshSec">状态自动刷新间隔（秒）</label>
@@ -329,6 +343,59 @@
           <button type="submit" class="btn btn-primary">保存设置</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Codex 设备码登录弹窗 -->
+  <div id="codexModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2>Codex 设备码登录</h2>
+          <p class="modal-subtitle" id="codexModalSubtitle">使用对应隔离 Edge 完成授权 · 保持原有 .codex 工作环境与配置不变</p>
+        </div>
+        <button class="icon-close" id="codexCloseIconBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="codexStatusCard" class="codex-status-card starting">
+          <div class="codex-status-head">
+            <span id="codexStatusSpinner" class="mini-spinner"></span>
+            <span id="codexStatusTitle">正在获取一次性设备码…</span>
+          </div>
+          <div id="codexStatusMessage" class="codex-status-msg">正在调用本机 codex login --device-auth…</div>
+        </div>
+
+        <div id="codexCodeSection" class="codex-code-section hidden">
+          <div class="codex-code-label-row">
+            <span>一次性设备码</span>
+            <span id="codexCopiedPill" class="copied-pill hidden">已自动复制到剪贴板</span>
+          </div>
+          <div class="codex-code-box">
+            <span id="codexCodeText" class="codex-code-value mono">----</span>
+            <button type="button" id="codexCopyCodeBtn" class="btn btn-subtle btn-sm">复制设备码</button>
+          </div>
+          <div class="codex-url-row">
+            <span id="codexUrlText" class="mono codex-url-text"></span>
+            <button type="button" id="codexReopenEdgeBtn" class="btn btn-subtle btn-sm">在隔离 Edge 重新打开</button>
+          </div>
+        </div>
+
+        <div id="codexDesktopCard" class="codex-desktop-card hidden">
+          <div class="codex-desktop-card-title" id="codexDesktopCardTitle">刷新 Codex 桌面端登录态</div>
+          <div class="codex-desktop-card-desc" id="codexDesktopCardDesc"></div>
+          <div class="codex-desktop-card-actions">
+            <button type="button" id="codexModalRestartBtn" class="btn btn-primary btn-sm">正常重启 Codex 桌面端</button>
+          </div>
+        </div>
+
+        <pre id="codexLogBox" class="cmd-preview hidden"></pre>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新获取设备码</button>
+          <button type="button" class="btn btn-subtle" id="codexCancelBtn">取消登录</button>
+        </div>
+      </div>
     </div>
   </div>
 

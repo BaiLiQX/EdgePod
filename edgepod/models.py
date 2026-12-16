@@ -80,6 +80,7 @@ class AppSettings:
 
     profiles_root: str = DEFAULT_PROFILES_ROOT
     edge_exe: str = ""
+    codex_exe: str = ""
     auto_refresh_seconds: int = DEFAULT_REFRESH_SECONDS
     theme: str = "system"  # "system" | "light" | "dark"
 
@@ -87,6 +88,7 @@ class AppSettings:
         return {
             "profiles_root": self.profiles_root,
             "edge_exe": self.edge_exe,
+            "codex_exe": self.codex_exe,
             "auto_refresh_seconds": self.auto_refresh_seconds,
             "theme": self.theme,
         }
@@ -97,6 +99,7 @@ class AppSettings:
             return cls()
         root = str(data.get("profiles_root") or DEFAULT_PROFILES_ROOT).strip()
         edge_exe = str(data.get("edge_exe") or "").strip()
+        codex_exe = str(data.get("codex_exe") or "").strip()
         raw_refresh = data.get("auto_refresh_seconds", DEFAULT_REFRESH_SECONDS)
         try:
             refresh = max(0, min(60, int(raw_refresh)))
@@ -107,6 +110,7 @@ class AppSettings:
         return cls(
             profiles_root=root or DEFAULT_PROFILES_ROOT,
             edge_exe=edge_exe,
+            codex_exe=codex_exe,
             auto_refresh_seconds=refresh,
             theme=theme,
         )

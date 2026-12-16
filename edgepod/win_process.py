@@ -426,7 +426,13 @@ def graceful_close_profile(data_dir: str) -> CloseProfileResult:
     )
 
 
-def launch_edge_profile(profile: Profile, edge_exe: str) -> int:
+def launch_edge_profile(
+    profile: Profile,
+    edge_exe: str,
+    *,
+    override_url: str | None = None,
+    force_normal_window: bool = False,
+) -> int:
     """确保数据目录存在并以隔离参数启动 Edge，返回新启动进程 PID。"""
     if not edge_exe or not os.path.isfile(edge_exe):
         raise FileNotFoundError(f"找不到 Microsoft Edge 可执行文件：{edge_exe or '(未设置)'}")
@@ -434,7 +440,11 @@ def launch_edge_profile(profile: Profile, edge_exe: str) -> int:
     data_dir = os.path.normpath(profile.data_dir.strip())
     os.makedirs(data_dir, exist_ok=True)
 
-    args = build_edge_args(profile)
+    args = build_edge_args(
+        profile,
+        override_url=override_url,
+        force_normal_window=force_normal_window,
+    )
     proc = subprocess.Popen(
         [edge_exe, *args],
         close_fds=True,

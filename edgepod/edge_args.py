@@ -132,14 +132,21 @@ def parse_proxy_args(proxy_raw: str) -> list[str]:
     return [f"--proxy-server={text}"]
 
 
-def build_edge_args(profile: Profile) -> list[str]:
+def build_edge_args(
+    profile: Profile,
+    *,
+    override_url: str | None = None,
+    force_normal_window: bool = False,
+) -> list[str]:
     """根据配置构建传给 msedge.exe 的参数列表（不含可执行文件本身）。"""
     data_dir = os.path.normpath(profile.data_dir.strip())
     args: list[str] = [f"--user-data-dir={data_dir}"]
     args.extend(parse_proxy_args(profile.proxy))
 
-    url = normalize_url(profile.startup_url)
-    if profile.app_mode:
+    raw_url = profile.startup_url if override_url is None else override_url
+    url = normalize_url(raw_url)
+    use_app_mode = profile.app_mode and not force_normal_window
+    if use_app_mode:
         if url:
             args.append(f"--app={url}")
     elif url:
