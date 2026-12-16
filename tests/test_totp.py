@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from edgepod.storage import ConfigStore
 from edgepod.totp import (
@@ -24,6 +25,7 @@ from edgepod.totp import (
     parse_totp_input,
 )
 from edgepod.web_api import LauncherApi
+from edgepod.win_process import ForegroundEdgeMatch, compute_docked_float_position
 
 
 # RFC 6238 附录 B 官方测试向量密钥：ASCII "12345678901234567890"
@@ -204,6 +206,198 @@ class TotpWebApiTests(unittest.TestCase):
             preview = api.preview_totp(RFC_SHA1_SECRET)
             self.assertTrue(preview["ok"])
             self.assertEqual(len(preview["code"]), 6)
+
+    def test_totp_float_state_auto_follow_pin_and_refocus(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "profiles.json"
+            root_dir = Path(tmp) / "profiles"
+            api = LauncherApi(ConfigStore(cfg_path))
+            api.save_settings({"profiles_root": str(root_dir), "totp_storage_mode": "plain"})
+
+            p1 = api.save_profile(
+                {
+                    "name": "Account A",
+                    "data_dir": str(root_dir / "acc-a"),
+                    "totp_secret_input": "JBSWY3DPEHPK3PXP",
+                    "totp_storage_mode": "plain",
+                }
+            )["profile_id"]
+            p2 = api.save_profile(
+                {
+                    "name": "Account B",
+                    "data_dir": str(root_dir / "acc-b"),
+                    "totp_secret_input": RFC_SHA1_SECRET,
+                    "totp_storage_mode": "plain",
+                }
+            )["profile_id"]
+            p3 = api.save_profile(
+                {
+                    "name": "Account No2FA",
+                    "data_dir": str(root_dir / "acc-no2fa"),
+                }
+            )["profile_id"]
+
+            # 1. 前台切到 Account B 的隔离 Edge -> 自动跟随并实时出码
+            with patch(
+                "edgepod.web_api.detect_foreground_edge_profile",
+                return_value=ForegroundEdgeMatch(hwnd=12345, pid=999, profile_id=p2, profile_name="Account B"),
+            ):
+                st = api.get_totp_float_state()
+            self.assertEqual(st["mode"], "auto")
+            self.assertEqual(st["source"], "foreground_live")
+            self.assertEqual(st["target"]["id"], p2)
+            self.assertTrue(st["totp"]["code"].isdigit())
+            self.assertEqual(len(st["bound_profiles"]), 2)
+
+            # 2. 用户点击浮窗本身（前台变成 EdgePod 自身）-> 保持跟随 Account B 且保留原 Edge hwnd
+            with patch(
+                "edgepod.web_api.detect_foreground_edge_profile",
+                return_value=ForegroundEdgeMatch(hwnd=555, pid=os.getpid(), is_self=True),
+            ):
+                st2 = api.get_totp_float_state()
+            self.assertEqual(st2["target"]["id"], p2)
+            self.assertEqual(st2["source"], "foreground_recent")
+            self.assertTrue(st2["can_refocus_edge"])
+
+            # 3. 复制验证码并回焦原 Edge 窗口 (hwnd=12345)
+            with (
+                patch("edgepod.web_api._set_windows_clipboard") as mock_clip,
+                patch("edgepod.web_api.focus_window", return_value=True) as mock_focus,
+            ):
+                copy_res = api.copy_totp_and_refocus("123456", True)
+            self.assertTrue(copy_res["ok"])
+            self.assertTrue(copy_res["refocused"])
+            mock_clip.assert_called_once_with("123456")
+            mock_focus.assert_called_once_with(12345)
+
+            # 4. 手动锁定 Account A -> 即使前台切到 Account No2FA 仍保持显示 Account A
+            api.set_totp_float_target("pinned", p1)
+            with patch(
+                "edgepod.web_api.detect_foreground_edge_profile",
+                return_value=ForegroundEdgeMatch(hwnd=777, pid=888, profile_id=p3, profile_name="Account No2FA"),
+            ):
+                st3 = api.get_totp_float_state()
+            self.assertEqual(st3["mode"], "pinned")
+            self.assertEqual(st3["source"], "pinned")
+            self.assertEqual(st3["target"]["id"], p1)
+            self.assertIsNotNone(st3["totp"])
+
+            # 5. 切回自动跟随且前台在未绑定 2FA 的隔离 Edge -> 明确提示未绑定
+            with patch(
+                "edgepod.web_api.detect_foreground_edge_profile",
+                return_value=ForegroundEdgeMatch(hwnd=777, pid=888, profile_id=p3, profile_name="Account No2FA"),
+            ):
+                st4 = api.set_totp_float_target("auto", "")
+            self.assertEqual(st4["target"]["id"], p3)
+            self.assertIsNone(st4["totp"])
+            self.assertIn("未绑定 2FA", st4["error"])
+
+    def test_dock_position_multimonitor_dpi_and_auto_hide_sync(self) -> None:
+        # 1. 双屏负坐标（左侧 1080p 副屏）吸附到 Edge 右上角
+        x, y = compute_docked_float_position(
+            float_width=320,
+            float_height=160,
+            monitor_work_area=(-1920, 0, 0, 1040),
+            anchor_rect=(-1400, 100, -100, 900),
+            app_mode=False,
+            dpi_scale=1.0,
+        )
+        self.assertEqual((x, y), (-438, 194))
+        self.assertGreaterEqual(x, -1920)
+        self.assertLessEqual(x + 320, 0)
+
+        # 2. 4K 150% DPI 下 Edge 拖出屏幕右边缘 -> 严格钳制回当前显示器可视工作区
+        x2, y2 = compute_docked_float_position(
+            float_width=480,
+            float_height=240,
+            monitor_work_area=(0, 0, 3840, 2100),
+            anchor_rect=(3400, 2000, 4200, 2500),
+            app_mode=True,
+            dpi_scale=1.5,
+        )
+        self.assertLessEqual(x2 + 480, 3840)
+        self.assertLessEqual(y2 + 240, 2100)
+        self.assertGreaterEqual(x2, 0)
+        self.assertGreaterEqual(y2, 0)
+
+        # 3. _sync_float_window_once 状态机：隔离 Edge 前台吸附显示，切到其他软件自动隐藏，锁定模式保持可见
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "profiles.json"
+            root_dir = Path(tmp) / "profiles"
+            api = LauncherApi(ConfigStore(cfg_path))
+            api.save_settings({"profiles_root": str(root_dir), "totp_storage_mode": "plain"})
+            pid = api.save_profile(
+                {
+                    "name": "DockAcc",
+                    "data_dir": str(root_dir / "dock-acc"),
+                    "totp_secret_input": "JBSWY3DPEHPK3PXP",
+                    "totp_storage_mode": "plain",
+                }
+            )["profile_id"]
+
+            class _FakeHandle:
+                def ToInt64(self) -> int:
+                    return 9001
+
+            class _FakeNative:
+                Handle = _FakeHandle()
+
+            class _FakeWin:
+                native = _FakeNative()
+
+            api._float_window = _FakeWin()
+
+            # A. 隔离 Edge 在前台 -> 吸附到 Edge 右上角并显示
+            with (
+                patch("edgepod.web_api.get_window_raw_rect", return_value=(100, 100, 497, 295)),
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=5001, pid=42, profile_id=pid, profile_name="DockAcc"),
+                ),
+                patch("edgepod.web_api.get_window_visible_rect", return_value=(1200, 40, 2400, 1300)),
+                patch("edgepod.web_api.get_monitor_work_area_for_window", return_value=(0, 0, 2560, 1380)),
+                patch("edgepod.web_api.get_window_dpi_scale", return_value=1.25),
+                patch("edgepod.web_api.set_window_topmost_pos") as mock_pos,
+                patch("edgepod.web_api.set_window_visible_no_activate") as mock_vis,
+            ):
+                api._sync_float_window_once()
+                mock_pos.assert_called_once()
+                nx, ny = mock_pos.call_args.args[1], mock_pos.call_args.args[2]
+                self.assertEqual(nx, 2400 - 397 - round(18 * 1.25))
+                self.assertEqual(ny, 40 + round(94 * 1.25))
+                mock_vis.assert_called_with(9001, True)
+
+            # B. 切到其他无关软件（自动模式）-> 自动隐藏
+            with (
+                patch("edgepod.web_api.get_window_raw_rect", return_value=(1981, 158, 2378, 353)),
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=8888, pid=777),
+                ),
+                patch("edgepod.web_api.set_window_visible_no_activate") as mock_vis,
+            ):
+                api._sync_float_window_once()
+                mock_vis.assert_called_with(9001, False)
+
+            # C. 锁定模式切到其他软件，且窗口坐标跑出屏幕外 -> 保持可见并拉回可视区
+            api._float_mode = "pinned"
+            api._float_pinned_profile_id = pid
+            with (
+                patch("edgepod.web_api.get_window_raw_rect", return_value=(2800, 100, 3197, 295)),
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=8888, pid=777),
+                ),
+                patch("edgepod.web_api.get_monitor_work_area_for_window", return_value=(0, 0, 2560, 1380)),
+                patch("edgepod.web_api.get_window_dpi_scale", return_value=1.25),
+                patch("edgepod.web_api.set_window_topmost_pos") as mock_pos,
+                patch("edgepod.web_api.set_window_visible_no_activate") as mock_vis,
+            ):
+                api._sync_float_window_once()
+                mock_pos.assert_called_once()
+                clamped_x = mock_pos.call_args.args[1]
+                self.assertLessEqual(clamped_x + 397, 2560)
+                mock_vis.assert_called_with(9001, True)
 
 
 if __name__ == "__main__":

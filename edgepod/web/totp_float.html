@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>EdgePod 2FA</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --subtle: #eef2f7;
+      --border: rgba(15, 23, 42, 0.14);
+      --border-strong: rgba(15, 23, 42, 0.22);
+      --text: #0f172a;
+      --text-sec: #475569;
+      --text-muted: #64748b;
+      --accent: #0067c0;
+      --accent-soft: rgba(0, 103, 192, 0.12);
+      --success: #107c10;
+      --success-soft: rgba(16, 124, 16, 0.14);
+      --warn: #b45309;
+      --warn-soft: rgba(180, 83, 9, 0.14);
+      --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+      --font-mono: "Cascadia Mono", "Consolas", monospace;
+    }
+
+    :root[data-theme="dark"] {
+      --bg: #1c2128;
+      --surface: #262c36;
+      --subtle: #2f3642;
+      --border: rgba(255, 255, 255, 0.12);
+      --border-strong: rgba(255, 255, 255, 0.2);
+      --text: #f1f5f9;
+      --text-sec: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent: #4cc2ff;
+      --accent-soft: rgba(76, 194, 255, 0.16);
+      --success: #54d17a;
+      --success-soft: rgba(84, 209, 122, 0.18);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.18);
+    }
+
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 12.5px;
+    }
+
+    .float-shell {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding: 9px 11px 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+    }
+
+    /* 顶部拖拽与切换栏 */
+    .head-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--text-muted);
+      flex-shrink: 0;
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+
+    .status-dot.live {
+      background: var(--success);
+      box-shadow: 0 0 0 3px var(--success-soft);
+    }
+
+    .status-dot.pinned {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+
+    .target-select {
+      flex: 1;
+      min-width: 0;
+      height: 25px;
+      padding: 0 6px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .target-select:focus {
+      border-color: var(--accent);
+    }
+
+    .head-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-sec);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .icon-btn:hover {
+      background: var(--subtle);
+      color: var(--text);
+    }
+
+    .icon-btn.close:hover {
+      background: rgba(196, 43, 28, 0.16);
+      color: #dc2626;
+    }
+
+    .icon-xs {
+      width: 14px;
+      height: 14px;
+    }
+
+    /* 中间核心验证码区 */
+    .code-area {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 6px 0 4px;
+    }
+
+    .code-btn {
+      flex: 1;
+      min-width: 0;
+      height: 50px;
+      border-radius: 9px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 27px;
+      font-weight: 750;
+      letter-spacing: 0.12em;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.06s;
+    }
+
+    .code-btn:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .code-btn:active {
+      transform: scale(0.985);
+    }
+
+    .code-btn.copied {
+      border-color: var(--success);
+      background: var(--success-soft);
+      color: var(--success);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      letter-spacing: 0.02em;
+    }
+
+    .copy-side-btn {
+      height: 50px;
+      padding: 0 11px;
+      border-radius: 9px;
+      border: none;
+      background: var(--accent);
+      color: #ffffff;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: filter 0.15s;
+    }
+
+    :root[data-theme="dark"] .copy-side-btn {
+      color: #08121c;
+    }
+
+    .copy-side-btn:hover {
+      filter: brightness(1.07);
+    }
+
+    .empty-box {
+      height: 54px;
+      margin: 4px 0;
+      padding: 6px 10px;
+      border-radius: 9px;
+      border: 1px dashed var(--border-strong);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .empty-msg {
+      font-size: 11.5px;
+      line-height: 1.35;
+      color: var(--text-sec);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+    }
+
+    .empty-btn {
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--subtle);
+      color: var(--text);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .empty-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* 底部倒计时条与跟随状态 */
+    .foot-area {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--subtle);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 0.35s linear, background 0.2s ease;
+    }
+
+    .progress-fill.expiring {
+      background: var(--warn);
+    }
+
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-muted);
+      min-width: 0;
+    }
+
+    .meta-left {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .next-pill {
+      border: 1px solid rgba(180, 83, 9, 0.3);
+      background: var(--warn-soft);
+      color: var(--warn);
+      border-radius: 5px;
+      padding: 1px 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .countdown-text {
+      font-weight: 700;
+      color: var(--text-sec);
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }
+
+    .countdown-text.expiring {
+      color: var(--warn);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="float-shell pywebview-drag-region">
+    <div class="head-row">
+      <span id="statusDot" class="status-dot" title="跟随状态"></span>
+      <select id="targetSelect" class="target-select" title="切换自动跟随或锁定指定配置"></select>
+      <div class="head-actions">
+        <button id="mainWinBtn" class="icon-btn" title="回到 EdgePod 主窗口" aria-label="主窗口">
+          <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="4" width="14" height="12" rx="2.2" />
+            <path d="M3 8h14" />
+          </svg>
+        </button>
+        <button id="closeBtn" class="icon-btn close" title="关闭置顶浮窗 (Esc)" aria-label="关闭">
+          <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="codeArea" class="code-area">
+      <button id="codeBtn" class="code-btn" title="点击复制验证码并自动切回 Edge 窗口">--- ---</button>
+      <button id="copyBtn" class="copy-side-btn" title="复制验证码并自动切回 Edge 窗口">复制</button>
+    </div>
+
+    <div id="emptyBox" class="empty-box hidden">
+      <span id="emptyMsg" class="empty-msg">等待检测到绑定 2FA 的隔离 Edge…</span>
+      <button id="emptyActionBtn" class="empty-btn">打开主窗</button>
+    </div>
+
+    <div class="foot-area">
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width: 100%"></div>
+      </div>
+      <div class="meta-row">
+        <span id="metaLeft" class="meta-left">自动跟随当前隔离 Edge</span>
+        <button id="nextPill" class="next-pill hidden" title="点击复制下一组验证码">下一组 ---</button>
+        <span id="countdownText" class="countdown-text">--s</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const els = {
+        statusDot: document.getElementById("statusDot"),
+        targetSelect: document.getElementById("targetSelect"),
+        mainWinBtn: document.getElementById("mainWinBtn"),
+        closeBtn: document.getElementById("closeBtn"),
+        codeArea: document.getElementById("codeArea"),
+        codeBtn: document.getElementById("codeBtn"),
+        copyBtn: document.getElementById("copyBtn"),
+        emptyBox: document.getElementById("emptyBox"),
+        emptyMsg: document.getElementById("emptyMsg"),
+        emptyActionBtn: document.getElementById("emptyActionBtn"),
+        progressFill: document.getElementById("progressFill"),
+        metaLeft: document.getElementById("metaLeft"),
+        nextPill: document.getElementById("nextPill"),
+        countdownText: document.getElementById("countdownText"),
+      };
+
+      const st = {
+        inFlight: false,
+        lastCode: "",
+        lastNextCode: "",
+        lastFormatted: "--- ---",
+        copiedUntil: 0,
+        lastOptionsSig: "",
+        selectFocused: false,
+        canRefocus: false,
+      };
+
+      const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+      let currentThemePref = "system";
+
+      function applyTheme(pref) {
+        currentThemePref = pref || "system";
+        const resolved = currentThemePref === "system"
+          ? (darkMedia.matches ? "dark" : "light")
+          : currentThemePref;
+        document.documentElement.setAttribute("data-theme", resolved);
+      }
+      darkMedia.addEventListener("change", () => {
+        if (currentThemePref === "system") applyTheme("system");
+      });
+
+      function api() {
+        return window.pywebview && window.pywebview.api;
+      }
+
+      function syncSelectOptions(data) {
+        if (st.selectFocused) return;
+        const bound = data.bound_profiles || [];
+        const activeVal = data.mode === "pinned" && data.target ? `pin:${data.target.id}` : "auto";
+        const autoTitle = data.mode === "auto" && data.target
+          ? `自动跟随 · ${data.target.name}`
+          : "自动跟随当前隔离 Edge";
+
+        const sig = `${activeVal}|${autoTitle}|` + bound.map((b) => `${b.id}:${b.name}`).join(",");
+        if (sig === st.lastOptionsSig) return;
+        st.lastOptionsSig = sig;
+
+        els.targetSelect.innerHTML = "";
+        const autoOpt = document.createElement("option");
+        autoOpt.value = "auto";
+        autoOpt.textContent = autoTitle;
+        els.targetSelect.appendChild(autoOpt);
+
+        for (const item of bound) {
+          const opt = document.createElement("option");
+          opt.value = `pin:${item.id}`;
+          opt.textContent = `锁定 · ${item.name}`;
+          els.targetSelect.appendChild(opt);
+        }
+        els.targetSelect.value = activeVal;
+      }
+
+      function renderState(data) {
+        if (!data || !data.ok) return;
+        applyTheme(data.theme);
+        syncSelectOptions(data);
+        st.canRefocus = Boolean(data.can_refocus_edge);
+
+        const isLive = data.source === "foreground_live" || data.source === "foreground_recent";
+        els.statusDot.className = `status-dot ${data.mode === "pinned" ? "pinned" : (isLive ? "live" : "")}`.trim();
+
+        const totp = data.totp;
+        if (totp && totp.code) {
+          st.lastCode = totp.code;
+          st.lastNextCode = totp.next_code || "";
+          st.lastFormatted = totp.formatted_code || totp.code;
+
+          els.codeArea.classList.remove("hidden");
+          els.emptyBox.classList.add("hidden");
+
+          if (Date.now() < st.copiedUntil) {
+            els.codeBtn.classList.add("copied");
+            els.codeBtn.textContent = st.canRefocus ? "已复制 · 切回粘贴 ✓" : "已复制 ✓";
+          } else {
+            els.codeBtn.classList.remove("copied");
+            els.codeBtn.textContent = st.lastFormatted;
+          }
+
+          const period = Math.max(1, Number(totp.period || 30));
+          const rem = Math.max(0, Number(totp.remaining_seconds || 0));
+          const pct = Math.max(0, Math.min(100, (rem / period) * 100));
+          const expiring = rem <= 5;
+
+          els.progressFill.style.width = `${pct.toFixed(1)}%`;
+          els.progressFill.classList.toggle("expiring", expiring);
+          els.countdownText.textContent = `剩 ${rem}s`;
+          els.countdownText.classList.toggle("expiring", expiring);
+
+          if (expiring && totp.next_formatted_code) {
+            els.metaLeft.classList.add("hidden");
+            els.nextPill.textContent = `下一组 ${totp.next_formatted_code}`;
+            els.nextPill.classList.remove("hidden");
+          } else {
+            els.nextPill.classList.add("hidden");
+            els.metaLeft.classList.remove("hidden");
+            const srcLabels = {
+              foreground_live: "已吸附当前 Edge · 点码复制回焦",
+              foreground_recent: "已吸附最近 Edge · 点码复制回焦",
+              pinned: "已锁定 · 始终置顶（切自动可吸附）",
+              codex_active: "切到隔离 Edge 自动吸附 · 切离自动隐藏",
+              first_bound: "切到隔离 Edge 自动吸附 · 切离自动隐藏",
+            };
+            els.metaLeft.textContent = srcLabels[data.source] || "点击验证码直接复制";
+          }
+        } else {
+          st.lastCode = "";
+          st.lastNextCode = "";
+          els.codeArea.classList.add("hidden");
+          els.emptyBox.classList.remove("hidden");
+          els.emptyMsg.textContent = data.error || "尚未有配置绑定 2FA 密钥，请在主窗编辑配置添加。";
+          els.progressFill.style.width = "0%";
+          els.progressFill.classList.remove("expiring");
+          els.nextPill.classList.add("hidden");
+          els.metaLeft.classList.remove("hidden");
+          els.metaLeft.textContent = data.target ? `当前焦点：${data.target.name}` : "等待隔离 Edge 窗口";
+          els.countdownText.textContent = "--";
+          els.countdownText.classList.remove("expiring");
+        }
+      }
+
+      async function poll() {
+        if (!api() || st.inFlight) return;
+        st.inFlight = true;
+        try {
+          const res = await api().get_totp_float_state();
+          renderState(res);
+        } catch (_) {
+          // 窗口关闭瞬间忽略 IPC 异常
+        } finally {
+          st.inFlight = false;
+        }
+      }
+
+      async function doCopy(code) {
+        if (!code || !api()) return;
+        const res = await api().copy_totp_and_refocus(code, true);
+        if (res && res.ok) {
+          st.copiedUntil = Date.now() + 1200;
+          els.codeBtn.classList.add("copied");
+          els.codeBtn.textContent = res.refocused ? "已复制 · 已切回 ✓" : "已复制 ✓";
+          setTimeout(() => {
+            if (Date.now() >= st.copiedUntil) {
+              els.codeBtn.classList.remove("copied");
+              els.codeBtn.textContent = st.lastFormatted;
+            }
+          }, 1250);
+        }
+      }
+
+      els.codeBtn.addEventListener("click", () => doCopy(st.lastCode));
+      els.copyBtn.addEventListener("click", () => doCopy(st.lastCode));
+      els.nextPill.addEventListener("click", () => doCopy(st.lastNextCode));
+
+      els.targetSelect.addEventListener("focus", () => { st.selectFocused = true; });
+      els.targetSelect.addEventListener("blur", () => { st.selectFocused = false; });
+      els.targetSelect.addEventListener("change", async () => {
+        st.selectFocused = false;
+        const val = els.targetSelect.value;
+        st.lastOptionsSig = "";
+        if (val.startsWith("pin:")) {
+          const res = await api().set_totp_float_target("pinned", val.slice(4));
+          renderState(res);
+        } else {
+          const res = await api().set_totp_float_target("auto", "");
+          renderState(res);
+        }
+      });
+
+      els.mainWinBtn.addEventListener("click", () => api()?.focus_main_window());
+      els.emptyActionBtn.addEventListener("click", () => api()?.focus_main_window());
+      els.closeBtn.addEventListener("click", () => api()?.close_totp_float_window());
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") api()?.close_totp_float_window();
+      });
+
+      function boot() {
+        applyTheme("system");
+        poll();
+        setInterval(poll, 650);
+      }
+
+      if (api()) {
+        boot();
+      } else {
+        window.addEventListener("pywebviewready", boot, { once: true });
+      }
+    })();
+  </script>
+</body>
+</html>

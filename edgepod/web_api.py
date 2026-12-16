@@ -48,12 +48,22 @@ from .totp import (
 )
 from .win_process import (
     ProfileRuntimeStatus,
+    compute_docked_float_position,
+    detect_foreground_edge_profile,
+    focus_window,
+    get_logical_work_area_rect,
+    get_monitor_work_area_for_window,
     get_single_profile_status,
+    get_window_dpi_scale,
+    get_window_raw_rect,
+    get_window_visible_rect,
     graceful_close_profile,
     launch_edge_profile,
     move_directory_to_recycle_bin,
     open_directory,
     query_profiles_runtime_status,
+    set_window_topmost_pos,
+    set_window_visible_no_activate,
 )
 
 
@@ -117,6 +127,15 @@ class LauncherApi:
         self._store = store or ConfigStore()
         self._lock = threading.RLock()
         self._window: Any = None
+        self._float_window: Any = None
+        self._float_stop_event: threading.Event | None = None
+        self._float_mode: str = "auto"  # "auto" | "pinned"
+        self._float_pinned_profile_id: str = ""
+        self._last_fg_edge_profile_id: str = ""
+        self._last_fg_edge_hwnd: int = 0
+        self._float_docked_hwnd: int = 0
+        self._float_last_applied_pos: tuple[int, int] | None = None
+        self._float_custom_offsets: dict[int, tuple[int, int]] = {}
         self._load_warning: str = ""
         self._config: AppConfig = self._load_initial_config()
         self._codex_login = CodexDeviceLoginManager()
@@ -128,8 +147,30 @@ class LauncherApi:
     def _attach_window(self, window: Any) -> None:
         self._window = window
 
+    def _on_float_closed(self) -> None:
+        with self._lock:
+            self._float_window = None
+            self._float_docked_hwnd = 0
+            self._float_last_applied_pos = None
+            ev = self._float_stop_event
+            self._float_stop_event = None
+        if ev is not None:
+            ev.set()
+
     def _cleanup(self) -> None:
         self._codex_login.cancel()
+        with self._lock:
+            float_win = self._float_window
+            self._float_window = None
+            ev = self._float_stop_event
+            self._float_stop_event = None
+        if ev is not None:
+            ev.set()
+        if float_win is not None:
+            try:
+                float_win.destroy()
+            except Exception:
+                pass
 
     def _load_initial_config(self) -> AppConfig:
         try:
@@ -1007,6 +1048,412 @@ class LauncherApi:
         except TotpError as exc:
             return {"ok": False, "message": str(exc)}
         return {"ok": True, **res.to_dict()}
+
+    # ---- 置顶迷你 2FA 浮窗（自动吸附当前隔离 Edge + 自动显隐 + 多屏防越界） ----
+
+    @staticmethod
+    def _get_webview_hwnd(win: Any) -> int:
+        if win is None:
+            return 0
+        try:
+            native = getattr(win, "native", None)
+            handle = getattr(native, "Handle", None)
+            if handle is not None:
+                return int(handle.ToInt64())
+        except Exception:
+            pass
+        return 0
+
+    def _start_float_follow_thread(self) -> None:
+        with self._lock:
+            old_ev = self._float_stop_event
+            if old_ev is not None:
+                old_ev.set()
+            stop_ev = threading.Event()
+            self._float_stop_event = stop_ev
+
+        def _worker() -> None:
+            while not stop_ev.is_set():
+                try:
+                    self._sync_float_window_once()
+                except Exception:
+                    pass
+                stop_ev.wait(0.15)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _sync_float_window_once(self) -> None:
+        """单次同步浮窗吸附位置、多屏工作区防越界与自动显隐（绝不抢占焦点）。"""
+        with self._lock:
+            float_win = self._float_window
+            main_win = self._window
+            profiles = list(self._config.profiles)
+            mode = self._float_mode
+            last_applied = self._float_last_applied_pos
+            docked_hwnd = self._float_docked_hwnd
+
+        if float_win is None:
+            return
+        float_hwnd = self._get_webview_hwnd(float_win)
+        if not float_hwnd:
+            return
+        float_rect = get_window_raw_rect(float_hwnd)
+        if float_rect is None:
+            return
+
+        cur_fx, cur_fy = float_rect[0], float_rect[1]
+        fw = max(240, float_rect[2] - float_rect[0])
+        fh = max(120, float_rect[3] - float_rect[1])
+
+        fg = detect_foreground_edge_profile(profiles)
+        fg_is_float = bool(fg.hwnd and fg.hwnd == float_hwnd)
+        fg_is_main = bool(fg.is_self and not fg_is_float)
+        fg_is_edge = bool(fg.profile_id and fg.hwnd)
+
+        by_id = {p.id: p for p in profiles}
+
+        with self._lock:
+            if fg_is_edge:
+                self._last_fg_edge_profile_id = fg.profile_id
+                self._last_fg_edge_hwnd = fg.hwnd
+            last_edge_hwnd = self._last_fg_edge_hwnd
+            last_edge_pid = self._last_fg_edge_profile_id
+
+        # 用户正在操作/拖动浮窗本身：保持可见且不与拖拽对抗，同时记录相对当前 Edge 的自定义偏移
+        if fg_is_float:
+            set_window_visible_no_activate(float_hwnd, True)
+            if last_applied is not None and (
+                abs(cur_fx - last_applied[0]) > 6 or abs(cur_fy - last_applied[1]) > 6
+            ):
+                if docked_hwnd:
+                    edge_rect = get_window_visible_rect(docked_hwnd)
+                    if edge_rect is not None:
+                        with self._lock:
+                            self._float_custom_offsets[docked_hwnd] = (
+                                cur_fx - edge_rect[0],
+                                cur_fy - edge_rect[1],
+                            )
+                with self._lock:
+                    self._float_last_applied_pos = (cur_fx, cur_fy)
+            return
+
+        # 情况 1：前台是 EdgePod 隔离 Edge 窗口 -> 自动显示并吸附到该 Edge 窗口右上角（多屏工作区兜底）
+        if fg_is_edge:
+            target_prof = by_id.get(fg.profile_id)
+            edge_rect = get_window_visible_rect(fg.hwnd)
+            mon_work = get_monitor_work_area_for_window(fg.hwnd)
+            dpi = get_window_dpi_scale(fg.hwnd)
+            with self._lock:
+                custom_off = self._float_custom_offsets.get(fg.hwnd)
+            nx, ny = compute_docked_float_position(
+                float_width=fw,
+                float_height=fh,
+                monitor_work_area=mon_work,
+                anchor_rect=edge_rect,
+                app_mode=bool(target_prof.app_mode) if target_prof else False,
+                dpi_scale=dpi,
+                custom_offset=custom_off,
+            )
+            if abs(nx - cur_fx) >= 2 or abs(ny - cur_fy) >= 2:
+                set_window_topmost_pos(float_hwnd, nx, ny)
+            with self._lock:
+                self._float_last_applied_pos = (nx, ny)
+                self._float_docked_hwnd = fg.hwnd
+            set_window_visible_no_activate(float_hwnd, True)
+            return
+
+        # 情况 2：前台是 EdgePod 主窗口 -> 保持可见；若有可见的隔离 Edge 则吸附到它，否则落在主窗所在屏右上角
+        if fg_is_main:
+            edge_rect = get_window_visible_rect(last_edge_hwnd) if last_edge_hwnd else None
+            if edge_rect is not None:
+                target_prof = by_id.get(last_edge_pid)
+                mon_work = get_monitor_work_area_for_window(last_edge_hwnd)
+                dpi = get_window_dpi_scale(last_edge_hwnd)
+                with self._lock:
+                    custom_off = self._float_custom_offsets.get(last_edge_hwnd)
+                nx, ny = compute_docked_float_position(
+                    float_width=fw,
+                    float_height=fh,
+                    monitor_work_area=mon_work,
+                    anchor_rect=edge_rect,
+                    app_mode=bool(target_prof.app_mode) if target_prof else False,
+                    dpi_scale=dpi,
+                    custom_offset=custom_off,
+                )
+                if abs(nx - cur_fx) >= 2 or abs(ny - cur_fy) >= 2:
+                    set_window_topmost_pos(float_hwnd, nx, ny)
+                with self._lock:
+                    self._float_last_applied_pos = (nx, ny)
+                    self._float_docked_hwnd = last_edge_hwnd
+            else:
+                main_hwnd = self._get_webview_hwnd(main_win)
+                mon_work = get_monitor_work_area_for_window(main_hwnd or float_hwnd)
+                dpi = get_window_dpi_scale(main_hwnd or float_hwnd)
+                wl, wt, wr, wb = mon_work
+                out_of_bounds = (
+                    cur_fx < wl or cur_fy < wt or (cur_fx + fw) > wr or (cur_fy + fh) > wb
+                )
+                if last_applied is None or out_of_bounds:
+                    nx, ny = compute_docked_float_position(
+                        float_width=fw,
+                        float_height=fh,
+                        monitor_work_area=mon_work,
+                        anchor_rect=None,
+                        dpi_scale=dpi,
+                    )
+                    set_window_topmost_pos(float_hwnd, nx, ny)
+                    with self._lock:
+                        self._float_last_applied_pos = (nx, ny)
+            set_window_visible_no_activate(float_hwnd, True)
+            return
+
+        # 情况 3：用户手动锁定了指定配置 -> 始终置顶可见，并在多屏/分辨率变化时兜底防越界
+        if mode == "pinned":
+            mon_work = get_monitor_work_area_for_window(float_hwnd)
+            wl, wt, wr, wb = mon_work
+            if cur_fx < wl or cur_fy < wt or (cur_fx + fw) > wr or (cur_fy + fh) > wb:
+                dpi = get_window_dpi_scale(float_hwnd)
+                nx, ny = compute_docked_float_position(
+                    float_width=fw,
+                    float_height=fh,
+                    monitor_work_area=mon_work,
+                    anchor_rect=None,
+                    dpi_scale=dpi,
+                )
+                set_window_topmost_pos(float_hwnd, nx, ny)
+                with self._lock:
+                    self._float_last_applied_pos = (nx, ny)
+            set_window_visible_no_activate(float_hwnd, True)
+            return
+
+        # 情况 4：自动跟随模式下切到了非 EdgePod 隔离 Edge 的其他软件 -> 自动隐藏，不挡视线
+        set_window_visible_no_activate(float_hwnd, False)
+
+    def open_totp_float_window(self, profile_id: str = "") -> dict[str, Any]:
+        clean_id = str(profile_id or "").strip()
+        with self._lock:
+            if clean_id:
+                prof = self._find_profile_locked(clean_id)
+                if prof is None:
+                    return {"ok": False, "message": "未找到对应配置。"}
+                self._float_mode = "pinned"
+                self._float_pinned_profile_id = prof.id
+                mode_msg = f"已打开迷你 2FA 浮窗（已锁定「{prof.name}」，可随时切回自动吸附）。"
+            else:
+                self._float_mode = "auto"
+                self._float_pinned_profile_id = ""
+                self._float_custom_offsets.clear()
+                mode_msg = "已打开迷你 2FA 浮窗（自动吸附当前隔离 Edge，切离其他软件自动隐藏）。"
+
+            existing = self._float_window
+            theme = self._config.settings.theme
+
+        if existing is not None:
+            try:
+                hwnd = self._get_webview_hwnd(existing)
+                with self._lock:
+                    self._float_last_applied_pos = None
+                if hwnd:
+                    set_window_visible_no_activate(hwnd, True)
+                else:
+                    existing.restore()
+                    existing.show()
+                self._sync_float_window_once()
+                return {"ok": True, "already_open": True, "message": mode_msg}
+            except Exception:
+                with self._lock:
+                    self._float_window = None
+
+        html_path = bundle_resource_dir() / "web" / "totp_float.html"
+        if not html_path.is_file():
+            return {"ok": False, "message": f"找不到浮窗模板文件：{html_path}"}
+        html_content = html_path.read_text(encoding="utf-8")
+
+        import webview
+
+        # WinForms 设置 FormBorderStyle=None 后会扣掉默认标题栏与边框，预留余量确保内容区完整
+        width, height = 332, 194
+        left, top, right, bottom = get_logical_work_area_rect()
+        pos_x = max(left + 16, right - width - 24)
+        pos_y = min(max(top + 16, top + 64), max(top + 16, bottom - height - 20))
+        bg_color = "#1C2128" if theme == "dark" else "#F8FAFC"
+
+        try:
+            float_win = webview.create_window(
+                title="EdgePod 2FA",
+                html=html_content,
+                js_api=self,
+                width=width,
+                height=height,
+                x=pos_x,
+                y=pos_y,
+                resizable=False,
+                on_top=True,
+                frameless=True,
+                easy_drag=True,
+                background_color=bg_color,
+            )
+            float_win.events.closed += self._on_float_closed
+        except Exception as exc:
+            return {"ok": False, "message": f"打开迷你 2FA 浮窗失败：{exc}"}
+
+        with self._lock:
+            self._float_window = float_win
+            self._float_last_applied_pos = None
+            self._float_docked_hwnd = 0
+        self._start_float_follow_thread()
+        return {"ok": True, "already_open": False, "message": mode_msg}
+
+    def close_totp_float_window(self) -> dict[str, Any]:
+        with self._lock:
+            float_win = self._float_window
+            self._float_window = None
+            self._float_docked_hwnd = 0
+            self._float_last_applied_pos = None
+            ev = self._float_stop_event
+            self._float_stop_event = None
+        if ev is not None:
+            ev.set()
+        if float_win is not None:
+            def _destroy() -> None:
+                try:
+                    float_win.destroy()
+                except Exception:
+                    pass
+
+            threading.Timer(0.03, _destroy).start()
+        return {"ok": True}
+
+    def set_totp_float_target(self, mode: str = "auto", profile_id: str = "") -> dict[str, Any]:
+        clean_mode = "pinned" if str(mode or "").strip().lower() == "pinned" else "auto"
+        clean_id = str(profile_id or "").strip()
+        with self._lock:
+            if clean_mode == "pinned" and clean_id and self._find_profile_locked(clean_id):
+                self._float_mode = "pinned"
+                self._float_pinned_profile_id = clean_id
+            else:
+                self._float_mode = "auto"
+                self._float_pinned_profile_id = ""
+                self._float_custom_offsets.clear()
+                self._float_last_applied_pos = None
+        return self.get_totp_float_state()
+
+    def get_totp_float_state(self) -> dict[str, Any]:
+        with self._lock:
+            profiles = list(self._config.profiles)
+            theme = self._config.settings.theme
+            mode = self._float_mode
+            pinned_id = self._float_pinned_profile_id
+            active_codex_id = (
+                self._matched_codex_profile_id or self._config.settings.active_codex_profile_id
+            )
+
+        fg = detect_foreground_edge_profile(profiles)
+        with self._lock:
+            if fg.profile_id:
+                self._last_fg_edge_profile_id = fg.profile_id
+                self._last_fg_edge_hwnd = fg.hwnd
+            last_fg_id = self._last_fg_edge_profile_id
+            last_fg_hwnd = self._last_fg_edge_hwnd
+
+        by_id = {p.id: p for p in profiles}
+        bound_profiles = [
+            {
+                "id": p.id,
+                "name": p.name,
+                "totp_storage": detect_totp_storage(p.totp_secret),
+                "totp_readable": can_read_stored_totp(p.totp_secret),
+            }
+            for p in profiles
+            if p.totp_secret
+        ]
+
+        target: Profile | None = None
+        source = "none"
+
+        if mode == "pinned" and pinned_id in by_id:
+            target = by_id[pinned_id]
+            source = "pinned"
+        else:
+            mode = "auto"
+            if last_fg_id and last_fg_id in by_id:
+                target = by_id[last_fg_id]
+                source = "foreground_live" if fg.profile_id == target.id else "foreground_recent"
+            elif active_codex_id and active_codex_id in by_id and by_id[active_codex_id].totp_secret:
+                target = by_id[active_codex_id]
+                source = "codex_active"
+            elif bound_profiles:
+                target = by_id[bound_profiles[0]["id"]]
+                source = "first_bound"
+
+        totp_data: dict[str, Any] | None = None
+        error_msg = ""
+        decrypt_failed = False
+
+        if target is not None:
+            if not target.totp_secret:
+                error_msg = f"当前 Edge「{target.name}」未绑定 2FA 密钥"
+            else:
+                try:
+                    cfg = decode_totp_from_storage(target.totp_secret)
+                    totp_data = generate_totp(cfg).to_dict()
+                except TotpDecryptError as exc:
+                    decrypt_failed = True
+                    error_msg = str(exc)
+                except TotpError as exc:
+                    error_msg = str(exc)
+
+        return {
+            "ok": True,
+            "theme": theme,
+            "mode": mode,
+            "source": source,
+            "can_refocus_edge": bool(last_fg_hwnd),
+            "target": (
+                {
+                    "id": target.id,
+                    "name": target.name,
+                    "has_totp": bool(target.totp_secret),
+                    "totp_storage": detect_totp_storage(target.totp_secret),
+                }
+                if target is not None
+                else None
+            ),
+            "totp": totp_data,
+            "error": error_msg,
+            "decrypt_failed": decrypt_failed,
+            "bound_profiles": bound_profiles,
+        }
+
+    def copy_totp_and_refocus(self, code: str, refocus: bool = True) -> dict[str, Any]:
+        text = str(code or "").strip()
+        if not text:
+            return {"ok": False, "message": "暂无可复制的验证码。"}
+        try:
+            _set_windows_clipboard(text)
+        except Exception as exc:
+            return {"ok": False, "message": f"复制失败：{exc}"}
+
+        refocused = False
+        if refocus:
+            with self._lock:
+                hwnd = self._last_fg_edge_hwnd
+            if hwnd:
+                try:
+                    refocused = focus_window(hwnd)
+                except Exception:
+                    refocused = False
+        return {"ok": True, "refocused": refocused}
+
+    def focus_main_window(self) -> dict[str, Any]:
+        if self._window is None:
+            return {"ok": False}
+        try:
+            self._window.restore()
+            self._window.show()
+            return {"ok": True}
+        except Exception:
+            return {"ok": False}
 
 
 def _resolve_icon_path() -> str | None:

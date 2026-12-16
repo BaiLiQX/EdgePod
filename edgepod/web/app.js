@@ -44,6 +44,7 @@
     refreshBtn: document.getElementById("refreshBtn"),
     themeBtn: document.getElementById("themeBtn"),
     totpQuickBtn: document.getElementById("totpQuickBtn"),
+    totpFloatBtn: document.getElementById("totpFloatBtn"),
     settingsBtn: document.getElementById("settingsBtn"),
     addBtn: document.getElementById("addBtn"),
     emptyAddBtn: document.getElementById("emptyAddBtn"),
@@ -193,6 +194,7 @@
     // 本地 2FA 弹窗
     totpModal: document.getElementById("totpModal"),
     totpCloseIconBtn: document.getElementById("totpCloseIconBtn"),
+    totpPopoutFloatBtn: document.getElementById("totpPopoutFloatBtn"),
     totpCloseBtn: document.getElementById("totpCloseBtn"),
     totpModeTabs: document.getElementById("totpModeTabs"),
     totpBoundPanel: document.getElementById("totpBoundPanel"),
@@ -1861,6 +1863,10 @@
     els.emptyAddBtn.addEventListener("click", () => openProfileModal(null));
     els.settingsBtn.addEventListener("click", openSettingsModal);
     els.totpQuickBtn.addEventListener("click", () => openTotpModal(""));
+    els.totpFloatBtn.addEventListener("click", async () => {
+      const res = await api().open_totp_float_window("");
+      showToast(res.message || (res.ok ? "已打开迷你 2FA 浮窗" : "打开浮窗失败"), res.ok ? "success" : "error", 2800);
+    });
     els.refreshBtn.addEventListener("click", () => refreshStatuses(true));
     els.themeBtn.addEventListener("click", cycleTheme);
 
@@ -1989,6 +1995,11 @@
     // 本地 2FA 弹窗事件
     els.totpCloseIconBtn.addEventListener("click", closeTotpModal);
     els.totpCloseBtn.addEventListener("click", closeTotpModal);
+    els.totpPopoutFloatBtn.addEventListener("click", async () => {
+      closeTotpModal();
+      const res = await api().open_totp_float_window("");
+      showToast(res.message || (res.ok ? "已切换到置顶迷你 2FA 浮窗" : "打开浮窗失败"), res.ok ? "success" : "error", 2800);
+    });
     els.totpModal.addEventListener("click", (e) => {
       if (e.target === els.totpModal) closeTotpModal();
     });

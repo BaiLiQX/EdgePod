@@ -33,6 +33,15 @@ IMAGE_ICON = 1
 LR_LOADFROMFILE = 0x0010
 SMTO_ABORTIFHUNG = 0x0002
 VT_LPWSTR = 31
+SPI_GETWORKAREA = 0x0030
+SW_HIDE = 0
+SW_SHOWNOACTIVATE = 4
+SW_RESTORE = 9
+HWND_TOPMOST = -1
+SWP_NOSIZE = 0x0001
+SWP_NOACTIVATE = 0x0010
+MONITOR_DEFAULTTONEAREST = 2
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
 
 FO_DELETE = 0x0003
 FOF_SILENT = 0x0004
@@ -303,6 +312,17 @@ class CloseProfileResult:
     windows_notified: int = 0
     pids: list[int] = field(default_factory=list)
     message: str = ""
+
+
+@dataclass
+class ForegroundEdgeMatch:
+    """当前系统前台窗口与 EdgePod 配置的匹配结果。"""
+
+    hwnd: int = 0
+    pid: int = 0
+    is_self: bool = False
+    profile_id: str = ""
+    profile_name: str = ""
 
 
 def parse_windows_command_line(command_line: str) -> list[str]:
@@ -710,3 +730,312 @@ def move_directory_to_recycle_bin(path: str) -> None:
         )
     if os.path.exists(norm):
         raise OSError(f"目录仍存在，可能存在文件被占用：{norm}")
+
+
+def detect_foreground_edge_profile(profiles: Iterable[Profile]) -> ForegroundEdgeMatch:
+    """快速检测当前 Windows 前台激活窗口是否属于某个 EdgePod 隔离 Edge 配置。"""
+    if os.name != "nt":  # pragma: no cover
+        return ForegroundEdgeMatch()
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.GetForegroundWindow.argtypes = []
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+    hwnd = int(user32.GetForegroundWindow() or 0)
+    if not hwnd:
+        return ForegroundEdgeMatch()
+
+    pid_dw = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_dw))
+    pid = int(pid_dw.value)
+    if not pid:
+        return ForegroundEdgeMatch(hwnd=hwnd)
+
+    if pid == os.getpid():
+        return ForegroundEdgeMatch(hwnd=hwnd, pid=pid, is_self=True)
+
+    cmdline = _get_process_command_line(pid)
+    if not cmdline:
+        return ForegroundEdgeMatch(hwnd=hwnd, pid=pid)
+
+    args = parse_windows_command_line(cmdline)
+    if not args or os.path.basename(args[0]).lower() != "msedge.exe":
+        return ForegroundEdgeMatch(hwnd=hwnd, pid=pid)
+
+    dir_key, _is_main = extract_edge_cmdline_meta(cmdline)
+    if not dir_key:
+        return ForegroundEdgeMatch(hwnd=hwnd, pid=pid)
+
+    for prof in profiles:
+        if normalize_path_key(prof.data_dir) == dir_key:
+            return ForegroundEdgeMatch(
+                hwnd=hwnd,
+                pid=pid,
+                profile_id=prof.id,
+                profile_name=prof.name,
+            )
+
+    return ForegroundEdgeMatch(hwnd=hwnd, pid=pid)
+
+
+def focus_window(hwnd: int) -> bool:
+    """将指定仍存在的可见窗口恢复并切回前台（供浮窗复制 2FA 后无缝回焦 Edge）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return False
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.SetForegroundWindow.restype = wintypes.BOOL
+
+    if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd):
+        return False
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    return bool(user32.SetForegroundWindow(hwnd))
+
+
+def get_primary_dpi_scale() -> float:
+    """获取当前进程主显示器 DPI 缩放倍率（如 1.0、1.25、1.5、2.0）。"""
+    if os.name != "nt":  # pragma: no cover
+        return 1.0
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if hasattr(user32, "GetDpiForSystem"):
+            user32.GetDpiForSystem.argtypes = []
+            user32.GetDpiForSystem.restype = wintypes.UINT
+            dpi = int(user32.GetDpiForSystem() or 96)
+            if 96 <= dpi <= 480:
+                return dpi / 96.0
+    except Exception:
+        pass
+    return 1.0
+
+
+def get_work_area_rect() -> tuple[int, int, int, int]:
+    """返回主显示器工作区 (left, top, right, bottom)，自动避开任务栏。"""
+    if os.name != "nt":  # pragma: no cover
+        return (0, 0, 1280, 720)
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SystemParametersInfoW.argtypes = [
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.UINT,
+    ]
+    user32.SystemParametersInfoW.restype = wintypes.BOOL
+    rect = wintypes.RECT()
+    if user32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0):
+        return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    return (0, 0, 1280, 720)
+
+
+def get_logical_work_area_rect() -> tuple[int, int, int, int]:
+    """返回换算为 96-DPI 逻辑坐标的主显示器工作区（供 pywebview x/y 定位，防高分屏越界）。"""
+    left, top, right, bottom = get_work_area_rect()
+    scale = get_primary_dpi_scale()
+    if scale <= 1.0:
+        return (left, top, right, bottom)
+    return (
+        int(round(left / scale)),
+        int(round(top / scale)),
+        int(round(right / scale)),
+        int(round(bottom / scale)),
+    )
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def get_window_dpi_scale(hwnd: int) -> float:
+    """获取指定窗口所在显示器的实时 DPI 缩放倍率（兼容多屏混合 DPI）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return get_primary_dpi_scale()
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        if hasattr(user32, "GetDpiForWindow"):
+            user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+            user32.GetDpiForWindow.restype = wintypes.UINT
+            dpi = int(user32.GetDpiForWindow(hwnd) or 0)
+            if 96 <= dpi <= 480:
+                return dpi / 96.0
+    except Exception:
+        pass
+    return get_primary_dpi_scale()
+
+
+def get_window_raw_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """读取指定窗口当前物理屏幕坐标（含隐藏态，用于获取浮窗物理宽高与位置）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return None
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    if not user32.IsWindow(hwnd):
+        return None
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        return None
+    return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+
+
+def get_window_visible_rect(hwnd: int) -> tuple[int, int, int, int] | None:
+    """读取可见且未最小化窗口的精确可见边框（优先 DWM 真实边框，去除 Win11 隐形阴影）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return None
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
+
+    if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+        return None
+
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi")
+        dwmapi.DwmGetWindowAttribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        dwmapi.DwmGetWindowAttribute.restype = wintypes.LONG
+        rect = wintypes.RECT()
+        hr = dwmapi.DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            ctypes.byref(rect),
+            ctypes.sizeof(rect),
+        )
+        if hr == 0 and rect.right > rect.left and rect.bottom > rect.top:
+            return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        pass
+
+    return get_window_raw_rect(hwnd)
+
+
+def get_monitor_work_area_for_window(hwnd: int) -> tuple[int, int, int, int]:
+    """获取指定窗口所在显示器的实时物理工作区（支持多屏、负坐标与任意任务栏位置）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return get_work_area_rect()
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        hmon = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        if hmon:
+            mi = _MONITORINFO()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                w = mi.rcWork
+                return (int(w.left), int(w.top), int(w.right), int(w.bottom))
+    except Exception:
+        pass
+    return get_work_area_rect()
+
+
+def set_window_topmost_pos(hwnd: int, x: int, y: int) -> bool:
+    """以物理像素直接将置顶窗口移动到 (x, y)，绝不抢占前台焦点。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND,
+        wintypes.HWND,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.UINT,
+    ]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    return bool(
+        user32.SetWindowPos(
+            hwnd,
+            wintypes.HWND(HWND_TOPMOST),
+            int(x),
+            int(y),
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    )
+
+
+def set_window_visible_no_activate(hwnd: int, visible: bool) -> bool:
+    """切换窗口显隐而不抢占当前前台焦点（状态未变时跳过调用）。"""
+    if os.name != "nt" or not hwnd:  # pragma: no cover
+        return False
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
+    if not user32.IsWindow(hwnd):
+        return False
+    cur_vis = bool(user32.IsWindowVisible(hwnd))
+    if cur_vis == visible:
+        return True
+    user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE if visible else SW_HIDE)
+    return True
+
+
+def compute_docked_float_position(
+    *,
+    float_width: int,
+    float_height: int,
+    monitor_work_area: tuple[int, int, int, int],
+    anchor_rect: tuple[int, int, int, int] | None = None,
+    app_mode: bool = False,
+    dpi_scale: float = 1.0,
+    custom_offset: tuple[int, int] | None = None,
+) -> tuple[int, int]:
+    """计算浮窗在目标显示器工作区内的物理吸附坐标，并严格钳制在可视工作区内。"""
+    wl, wt, wr, wb = monitor_work_area
+    scale = max(1.0, min(4.0, float(dpi_scale or 1.0)))
+    margin = max(8, int(round(10 * scale)))
+
+    if anchor_rect is not None:
+        al, at, ar, _ab = anchor_rect
+        if custom_offset is not None:
+            x = al + int(custom_offset[0])
+            y = at + int(custom_offset[1])
+        else:
+            right_pad = int(round(18 * scale))
+            top_pad = int(round((44 if app_mode else 94) * scale))
+            x = ar - float_width - right_pad
+            y = at + top_pad
+    else:
+        x = wr - float_width - int(round(22 * scale))
+        y = wt + int(round(64 * scale))
+
+    max_x = max(wl + margin, wr - float_width - margin)
+    max_y = max(wt + margin, wb - float_height - margin)
+    final_x = max(wl + margin, min(max_x, int(x)))
+    final_y = max(wt + margin, min(max_y, int(y)))
+    return (final_x, final_y)

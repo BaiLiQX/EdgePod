@@ -73,6 +73,13 @@
           <span>2FA</span>
         </button>
 
+        <button id="totpFloatBtn" class="btn btn-subtle btn-icon" data-tip="打开置顶迷你 2FA 浮窗（自动跟随当前隔离 Edge）">
+          <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+            <rect x="2.8" y="3.8" width="14.4" height="12.4" rx="2.2" />
+            <rect x="9.6" y="9.2" width="5.8" height="4.8" rx="1.1" fill="currentColor" fill-opacity="0.22" />
+          </svg>
+        </button>
+
         <button id="settingsBtn" class="btn btn-subtle" title="全局设置">
           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
             <circle cx="10" cy="10" r="2.7" />
@@ -673,6 +680,7 @@
         </div>
 
         <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" id="totpPopoutFloatBtn" data-tip="弹出置顶迷你小浮窗，自动跟随当前操作的隔离 Edge 窗口">切换到置顶迷你浮窗</button>
           <button type="button" class="btn btn-subtle" id="totpCloseBtn">关闭</button>
         </div>
       </div>
