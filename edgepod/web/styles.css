@@ -1872,6 +1872,12 @@ code {
 }
 
 /* 本地离线 2FA (TOTP) 表单与弹窗样式 */
+.btn-float-on {
+  color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+  border-color: rgba(0, 103, 192, 0.25) !important;
+}
+
 .btn-totp-ready {
   color: var(--accent) !important;
   background: var(--accent-soft) !important;

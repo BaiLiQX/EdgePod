@@ -73,7 +73,7 @@
           <span>2FA</span>
         </button>
 
-        <button id="totpFloatBtn" class="btn btn-subtle btn-icon" data-tip="打开置顶迷你 2FA 浮窗（自动跟随当前隔离 Edge）">
+        <button id="totpFloatBtn" class="btn btn-subtle btn-icon" data-tip="隔离 Edge 自动伴随 2FA 浮窗（点击开关）">
           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
             <rect x="2.8" y="3.8" width="14.4" height="12.4" rx="2.2" />
             <rect x="9.6" y="9.2" width="5.8" height="4.8" rx="1.1" fill="currentColor" fill-opacity="0.22" />
@@ -526,6 +526,17 @@
           </label>
         </div>
 
+        <div class="form-row switch-card">
+          <div class="switch-info">
+            <div class="switch-title">隔离 Edge 自动伴随 2FA 浮窗</div>
+            <div class="switch-desc">默认开启：打开绑定了 2FA 的隔离 Edge 时自动浮现并吸附右上角，切离自动隐藏，关闭 Edge 后自动消失。</div>
+          </div>
+          <label class="toggle">
+            <input id="setAutoTotpFloat" type="checkbox" />
+            <span class="toggle-track"></span>
+          </label>
+        </div>
+
         <div class="form-row">
           <label>本地配置文件位置</label>
           <div class="input-group">
@@ -680,7 +691,7 @@
         </div>
 
         <div class="modal-footer">
-          <button type="button" class="btn btn-subtle" id="totpPopoutFloatBtn" data-tip="弹出置顶迷你小浮窗，自动跟随当前操作的隔离 Edge 窗口">切换到置顶迷你浮窗</button>
+          <button type="button" class="btn btn-subtle" id="totpPopoutFloatBtn" data-tip="手动弹出锁定置顶小浮窗（不随切窗隐藏，适合对照其他软件查看）">弹出锁定置顶浮窗</button>
           <button type="button" class="btn btn-subtle" id="totpCloseBtn">关闭</button>
         </div>
       </div>

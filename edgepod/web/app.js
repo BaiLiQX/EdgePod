@@ -119,6 +119,7 @@
     setMigrateTotpRow: document.getElementById("setMigrateTotpRow"),
     setMigrateTotp: document.getElementById("setMigrateTotp"),
     setMigrateTotpText: document.getElementById("setMigrateTotpText"),
+    setAutoTotpFloat: document.getElementById("setAutoTotpFloat"),
     setTheme: document.getElementById("setTheme"),
     setConfigPath: document.getElementById("setConfigPath"),
     detectedEdgeHint: document.getElementById("detectedEdgeHint"),
@@ -753,9 +754,21 @@
     }
 
     updateViewButtons();
+    updateFloatToggleBtn();
     renderCodexDashboard();
     renderCodexDesktopBar();
     renderCountsAndList();
+  }
+
+  function updateFloatToggleBtn() {
+    const enabled = state.data?.settings?.auto_totp_float !== false;
+    els.totpFloatBtn.classList.toggle("btn-float-on", enabled);
+    els.totpFloatBtn.setAttribute(
+      "data-tip",
+      enabled
+        ? "隔离 Edge 自动伴随 2FA 浮窗：已开启（打开带 2FA 的隔离 Edge 自动浮现，关闭 Edge 自动消失 · 点击关闭）"
+        : "隔离 Edge 自动伴随 2FA 浮窗：已关闭（点击开启）"
+    );
   }
 
   function renderCodexDesktopBar() {
@@ -1792,6 +1805,7 @@
     els.setMigrateTotpText.textContent = totpCount > 0
       ? `保存时将当前 ${totpCount} 个配置的已有 2FA 密钥同步转换为上述模式`
       : "当前尚无配置保存 2FA 密钥";
+    els.setAutoTotpFloat.checked = s.auto_totp_float !== false;
     els.setTheme.value = s.theme || "system";
     els.setConfigPath.value = state.data.config_path || "";
     els.detectedEdgeHint.textContent = state.data.detected_edge
@@ -1816,6 +1830,7 @@
       quota_refresh_on_focus: els.setQuotaOnFocus.checked,
       totp_storage_mode: els.setTotpStorageMode.value,
       migrate_existing_totp: els.setMigrateTotp.checked,
+      auto_totp_float: els.setAutoTotpFloat.checked,
       theme: els.setTheme.value,
     });
     if (!res.ok) {
@@ -1864,8 +1879,12 @@
     els.settingsBtn.addEventListener("click", openSettingsModal);
     els.totpQuickBtn.addEventListener("click", () => openTotpModal(""));
     els.totpFloatBtn.addEventListener("click", async () => {
-      const res = await api().open_totp_float_window("");
-      showToast(res.message || (res.ok ? "已打开迷你 2FA 浮窗" : "打开浮窗失败"), res.ok ? "success" : "error", 2800);
+      const res = await api().toggle_auto_totp_float();
+      if (res && res.state) {
+        state.data = res.state;
+        updateFloatToggleBtn();
+      }
+      showToast(res.message || "已更新浮窗伴随开关", res.ok ? "success" : "error", 3200);
     });
     els.refreshBtn.addEventListener("click", () => refreshStatuses(true));
     els.themeBtn.addEventListener("click", cycleTheme);
@@ -1996,9 +2015,10 @@
     els.totpCloseIconBtn.addEventListener("click", closeTotpModal);
     els.totpCloseBtn.addEventListener("click", closeTotpModal);
     els.totpPopoutFloatBtn.addEventListener("click", async () => {
+      const selectedPid = state.totpTab === "bound" ? (els.totpProfileSelect.value || state.totpProfileId || "") : "";
       closeTotpModal();
-      const res = await api().open_totp_float_window("");
-      showToast(res.message || (res.ok ? "已切换到置顶迷你 2FA 浮窗" : "打开浮窗失败"), res.ok ? "success" : "error", 2800);
+      const res = await api().open_totp_float_window(selectedPid);
+      showToast(res.message || (res.ok ? "已弹出锁定置顶 2FA 浮窗" : "打开浮窗失败"), res.ok ? "success" : "error", 2800);
     });
     els.totpModal.addEventListener("click", (e) => {
       if (e.target === els.totpModal) closeTotpModal();

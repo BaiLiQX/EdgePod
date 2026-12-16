@@ -399,6 +399,120 @@ class TotpWebApiTests(unittest.TestCase):
                 self.assertLessEqual(clamped_x + 397, 2560)
                 mock_vis.assert_called_with(9001, True)
 
+    def test_companion_auto_spawn_auto_destroy_and_dismiss(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "profiles.json"
+            root_dir = Path(tmp) / "profiles"
+            api = LauncherApi(ConfigStore(cfg_path))
+            api.save_settings({"profiles_root": str(root_dir), "totp_storage_mode": "plain"})
+            pid_with = api.save_profile(
+                {
+                    "name": "Has2FA",
+                    "data_dir": str(root_dir / "has-2fa"),
+                    "totp_secret_input": "JBSWY3DPEHPK3PXP",
+                    "totp_storage_mode": "plain",
+                }
+            )["profile_id"]
+            pid_no = api.save_profile(
+                {
+                    "name": "No2FA",
+                    "data_dir": str(root_dir / "no-2fa"),
+                }
+            )["profile_id"]
+
+            # 1. 前台切到未绑 2FA 的隔离 Edge -> 不会自动弹出浮窗
+            with (
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=6001, pid=11, profile_id=pid_no, profile_name="No2FA"),
+                ),
+                patch.object(api, "_spawn_float_window") as mock_spawn,
+            ):
+                api._sync_float_window_once()
+                mock_spawn.assert_not_called()
+
+            # 2. 前台切到绑定了 2FA 的隔离 Edge -> 自动伴随弹出浮窗
+            with (
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=6002, pid=12, profile_id=pid_with, profile_name="Has2FA"),
+                ),
+                patch("edgepod.web_api.get_window_visible_rect", return_value=(1000, 40, 2200, 1100)),
+                patch.object(api, "_spawn_float_window", return_value={"ok": True}) as mock_spawn,
+            ):
+                api._sync_float_window_once()
+                mock_spawn.assert_called_once()
+                self.assertEqual(mock_spawn.call_args.kwargs["anchor_hwnd"], 6002)
+
+            # 3. 浮窗伴随中，切回 EdgePod 主窗口 -> 自动隐藏（不在主窗悬停）
+            class _FakeHandle:
+                def ToInt64(self) -> int:
+                    return 9002
+
+            class _FakeNative:
+                Handle = _FakeHandle()
+
+            class _FakeWin:
+                native = _FakeNative()
+
+            api._float_window = _FakeWin()
+            api._float_mode = "auto"
+            api._float_docked_hwnd = 6002
+
+            with (
+                patch(
+                    "edgepod.web_api.get_window_raw_rect",
+                    side_effect=lambda h: (100, 100, 497, 295) if h in (9002, 6002) else None,
+                ),
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=7001, pid=os.getpid(), is_self=True),
+                ),
+                patch("edgepod.web_api.set_window_visible_no_activate") as mock_vis,
+            ):
+                api._sync_float_window_once()
+                mock_vis.assert_called_with(9002, False)
+
+            # 4. 所伴随的隔离 Edge (6002) 关闭了 -> 自动销毁浮窗
+            with (
+                patch(
+                    "edgepod.web_api.get_window_raw_rect",
+                    side_effect=lambda h: (100, 100, 497, 295) if h == 9002 else None,
+                ),
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=7001, pid=os.getpid(), is_self=True),
+                ),
+                patch.object(api, "_destroy_float_window") as mock_destroy,
+            ):
+                api._sync_float_window_once()
+                mock_destroy.assert_called_once_with(record_dismiss=False)
+
+            # 5. 用户手动点 × 关闭当前 Edge 窗口的浮窗 -> 该 Edge 会话内不再重复弹出
+            api._float_window = _FakeWin()
+            api._float_mode = "auto"
+            api._float_docked_hwnd = 6003
+            api.close_totp_float_window()
+            self.assertIn(6003, api._dismissed_edge_hwnds)
+            with (
+                patch(
+                    "edgepod.web_api.detect_foreground_edge_profile",
+                    return_value=ForegroundEdgeMatch(hwnd=6003, pid=13, profile_id=pid_with, profile_name="Has2FA"),
+                ),
+                patch("edgepod.web_api.get_window_visible_rect", return_value=(1000, 40, 2200, 1100)),
+                patch.object(api, "_spawn_float_window") as mock_spawn,
+            ):
+                api._sync_float_window_once()
+                mock_spawn.assert_not_called()
+
+            # 6. 顶栏开关持久化切换
+            t1 = api.toggle_auto_totp_float()
+            self.assertTrue(t1["ok"])
+            self.assertFalse(t1["enabled"])
+            t2 = api.toggle_auto_totp_float()
+            self.assertTrue(t2["enabled"])
+            self.assertEqual(len(api._dismissed_edge_hwnds), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
