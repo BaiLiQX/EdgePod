@@ -187,6 +187,7 @@ class AppSettings:
     active_codex_profile_id: str = ""
     quota_refresh_minutes: int = 0  # 0=关闭(仅手动+关键事件), 15, 30, 60
     quota_refresh_on_focus: bool = False  # 窗口重新聚焦冷却刷新（默认关闭，冷却 >= 15 分钟）
+    totp_storage_mode: str = "dpapi"  # "dpapi" (本机加密) | "plain" (便携明文)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -198,6 +199,7 @@ class AppSettings:
             "active_codex_profile_id": self.active_codex_profile_id,
             "quota_refresh_minutes": self.quota_refresh_minutes,
             "quota_refresh_on_focus": bool(self.quota_refresh_on_focus),
+            "totp_storage_mode": self.totp_storage_mode,
         }
 
     @classmethod
@@ -225,6 +227,8 @@ class AppSettings:
             q_mins = 0
 
         q_focus = bool(data.get("quota_refresh_on_focus", False))
+        raw_totp_mode = str(data.get("totp_storage_mode") or "dpapi").strip().lower()
+        totp_mode = raw_totp_mode if raw_totp_mode in ("dpapi", "plain") else "dpapi"
         return cls(
             profiles_root=root or DEFAULT_PROFILES_ROOT,
             edge_exe=edge_exe,
@@ -234,6 +238,7 @@ class AppSettings:
             active_codex_profile_id=active_codex_profile_id,
             quota_refresh_minutes=q_mins,
             quota_refresh_on_focus=q_focus,
+            totp_storage_mode=totp_mode,
         )
 
 
@@ -251,6 +256,7 @@ class Profile:
     disable_extensions: bool = False
     subscription_expires_at: str = ""  # YYYY-MM-DD（支持自动解码填充或手动覆盖）
     subscription_expires_source: str = ""  # "" | "codex-jwt" | "manual"
+    totp_secret: str = ""  # "" | "dpapi:<b64>" | "plain:<base32_or_otpauth>"
     codex_account_email: str = ""
     quota_snapshot: QuotaSnapshot | None = None
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -270,6 +276,7 @@ class Profile:
             "disable_extensions": bool(self.disable_extensions),
             "subscription_expires_at": self.subscription_expires_at,
             "subscription_expires_source": self.subscription_expires_source,
+            "totp_secret": self.totp_secret,
             "codex_account_email": self.codex_account_email,
             "quota_snapshot": self.quota_snapshot.to_dict() if self.quota_snapshot else None,
             "created_at": self.created_at,
@@ -291,6 +298,7 @@ class Profile:
             disable_extensions=bool(data.get("disable_extensions", False)),
             subscription_expires_at=str(data.get("subscription_expires_at") or "").strip(),
             subscription_expires_source=str(data.get("subscription_expires_source") or "").strip(),
+            totp_secret=str(data.get("totp_secret") or "").strip(),
             codex_account_email=str(data.get("codex_account_email") or "").strip(),
             quota_snapshot=QuotaSnapshot.from_dict(data.get("quota_snapshot")),
             created_at=str(data.get("created_at") or now),

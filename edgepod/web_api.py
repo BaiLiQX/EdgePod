@@ -35,6 +35,17 @@ from .models import (
 from .safety import format_bytes, validate_directory_for_deletion
 from .shortcut import create_desktop_shortcut
 from .storage import ConfigLoadError, ConfigStore, app_base_dir, bundle_resource_dir
+from .totp import (
+    TotpDecryptError,
+    TotpError,
+    can_read_stored_totp,
+    convert_totp_storage,
+    decode_totp_from_storage,
+    detect_totp_storage,
+    encode_totp_for_storage,
+    generate_totp,
+    normalize_storage_mode,
+)
 from .win_process import (
     ProfileRuntimeStatus,
     get_single_profile_status,
@@ -172,6 +183,13 @@ class LauncherApi:
         for prof in self._config.profiles:
             st = statuses.get(prof.id, ProfileRuntimeStatus())
             data = prof.to_dict()
+            # 绝不向前端状态树暴露原始/密文 2FA 密钥，仅下发状态元数据
+            data.pop("totp_secret", None)
+            data["has_totp"] = bool(prof.totp_secret)
+            data["totp_storage"] = detect_totp_storage(prof.totp_secret)
+            data["totp_readable"] = (
+                can_read_stored_totp(prof.totp_secret) if prof.totp_secret else False
+            )
             data["runtime"] = self._serialize_status(st, prof.data_dir)
             data["command_preview"] = build_command_preview(prof, edge_exe)
             data["is_active_codex"] = bool(active_codex_id and prof.id == active_codex_id)
@@ -333,6 +351,11 @@ class LauncherApi:
             disable_extensions = bool(payload.get("disable_extensions", False))
             sub_expires = str(payload.get("subscription_expires_at") or "").strip()
             sub_reset_auto = bool(payload.get("reset_subscription_auto", False))
+            totp_secret_input = str(payload.get("totp_secret_input") or "").strip()
+            totp_clear = bool(payload.get("totp_clear", False))
+            totp_mode = normalize_storage_mode(
+                payload.get("totp_storage_mode") or self._config.settings.totp_storage_mode
+            )
             notes = str(payload.get("notes") or "").strip()
 
             errors = validate_profile_input(
@@ -349,14 +372,36 @@ class LauncherApi:
                     datetime.strptime(sub_expires, "%Y-%m-%d")
                 except ValueError:
                     errors.append("订阅到期日期格式无效，应为 YYYY-MM-DD（例如 2027-01-09）。")
+
+            existing = self._find_profile_locked(editing_id) if editing_id else None
+            if editing_id and existing is None:
+                return {"ok": False, "errors": ["要编辑的配置不存在。"]}
+
+            new_totp_secret = ""
+            if totp_clear:
+                new_totp_secret = ""
+            elif totp_secret_input:
+                try:
+                    new_totp_secret = encode_totp_for_storage(totp_secret_input, totp_mode)
+                except (TotpError, TotpDecryptError) as exc:
+                    errors.append(str(exc))
+            elif existing is not None and existing.totp_secret:
+                if detect_totp_storage(existing.totp_secret) != totp_mode:
+                    converted, _did_convert, conv_err = convert_totp_storage(
+                        existing.totp_secret, totp_mode
+                    )
+                    if conv_err:
+                        errors.append(f"无法切换现有 2FA 密钥存储方式：{conv_err}")
+                    else:
+                        new_totp_secret = converted
+                else:
+                    new_totp_secret = existing.totp_secret
+
             if errors:
                 return {"ok": False, "errors": errors}
 
             now = utc_now_iso()
-            if editing_id:
-                existing = self._find_profile_locked(editing_id)
-                if existing is None:
-                    return {"ok": False, "errors": ["要编辑的配置不存在。"]}
+            if editing_id and existing is not None:
                 if sub_reset_auto:
                     sub_source = ""
                     sub_expires = ""
@@ -376,6 +421,7 @@ class LauncherApi:
                     disable_extensions=disable_extensions,
                     subscription_expires_at=sub_expires,
                     subscription_expires_source=sub_source,
+                    totp_secret=new_totp_secret,
                     codex_account_email=existing.codex_account_email,
                     quota_snapshot=existing.quota_snapshot,
                     created_at=existing.created_at,
@@ -399,6 +445,7 @@ class LauncherApi:
                     disable_extensions=disable_extensions,
                     subscription_expires_at=sub_expires,
                     subscription_expires_source="manual" if sub_expires else "",
+                    totp_secret=new_totp_secret,
                     created_at=now,
                     updated_at=now,
                 )
@@ -625,6 +672,8 @@ class LauncherApi:
         raw_theme = str(payload.get("theme") or "system").strip().lower()
         raw_quota_mins = payload.get("quota_refresh_minutes", 0)
         quota_on_focus = bool(payload.get("quota_refresh_on_focus", False))
+        totp_storage_mode = normalize_storage_mode(payload.get("totp_storage_mode") or "dpapi")
+        migrate_existing_totp = bool(payload.get("migrate_existing_totp", False))
 
         errors: list[str] = []
         if not root or not os.path.isabs(root):
@@ -653,6 +702,8 @@ class LauncherApi:
         if errors:
             return {"ok": False, "errors": errors}
 
+        converted_count = 0
+        failed_names: list[str] = []
         with self._lock:
             prev_active = self._config.settings.active_codex_profile_id
             self._config.settings = AppSettings(
@@ -664,14 +715,35 @@ class LauncherApi:
                 active_codex_profile_id=prev_active,
                 quota_refresh_minutes=quota_mins,
                 quota_refresh_on_focus=quota_on_focus,
+                totp_storage_mode=totp_storage_mode,
             )
+            if migrate_existing_totp:
+                for prof in self._config.profiles:
+                    if not prof.totp_secret:
+                        continue
+                    new_val, did_conv, err_msg = convert_totp_storage(
+                        prof.totp_secret, totp_storage_mode
+                    )
+                    if err_msg:
+                        failed_names.append(prof.name)
+                    elif did_conv:
+                        prof.totp_secret = new_val
+                        prof.updated_at = utc_now_iso()
+                        converted_count += 1
             try:
                 self._save_locked()
             except Exception as exc:
                 return {"ok": False, "errors": [f"保存设置失败：{exc}"]}
             state = self._serialize_state_locked(include_runtime=True)
 
-        return {"ok": True, "message": "全局设置已保存。", "state": state}
+        msg = "全局设置已保存。"
+        if migrate_existing_totp:
+            mode_label = "DPAPI 本机加密" if totp_storage_mode == "dpapi" else "便携明文"
+            if converted_count > 0:
+                msg = f"全局设置已保存，并将 {converted_count} 个配置的 2FA 密钥转换为{mode_label}。"
+            if failed_names:
+                msg += f"（以下配置因跨设备加密无法自动转换：{'、'.join(failed_names)}）"
+        return {"ok": True, "message": msg, "state": state}
 
     def set_theme(self, theme: str) -> dict[str, Any]:
         cleaned = (theme or "system").strip().lower()
@@ -877,6 +949,64 @@ class LauncherApi:
             return {"ok": True, "message": "已复制到剪贴板。"}
         except Exception as exc:
             return {"ok": False, "message": f"复制失败：{exc}"}
+
+    # ---- 本地离线 2FA (TOTP) 验证码生成 ----
+
+    def get_profile_totp(self, profile_id: str) -> dict[str, Any]:
+        with self._lock:
+            prof = self._find_profile_locked(profile_id)
+            if prof is None:
+                return {"ok": False, "message": "未找到对应配置。"}
+            stored = prof.totp_secret
+            name = prof.name
+            pid = prof.id
+
+        if not stored:
+            return {
+                "ok": False,
+                "profile_id": pid,
+                "profile_name": name,
+                "storage_mode": "",
+                "message": f"配置「{name}」尚未设置 2FA 密钥，可在「编辑配置」中添加。",
+            }
+
+        storage_mode = detect_totp_storage(stored)
+        try:
+            cfg = decode_totp_from_storage(stored)
+            res = generate_totp(cfg)
+        except TotpDecryptError as exc:
+            return {
+                "ok": False,
+                "decrypt_failed": True,
+                "profile_id": pid,
+                "profile_name": name,
+                "storage_mode": storage_mode,
+                "message": str(exc),
+            }
+        except TotpError as exc:
+            return {
+                "ok": False,
+                "profile_id": pid,
+                "profile_name": name,
+                "storage_mode": storage_mode,
+                "message": str(exc),
+            }
+
+        return {
+            "ok": True,
+            "profile_id": pid,
+            "profile_name": name,
+            "storage_mode": storage_mode,
+            **res.to_dict(),
+        }
+
+    def preview_totp(self, raw_secret: str) -> dict[str, Any]:
+        """纯内存离线算码（用于顶栏临时 2FA 算码器及表单输入实时校验，绝不落盘）。"""
+        try:
+            res = generate_totp(str(raw_secret or ""))
+        except TotpError as exc:
+            return {"ok": False, "message": str(exc)}
+        return {"ok": True, **res.to_dict()}
 
 
 def _resolve_icon_path() -> str | None:

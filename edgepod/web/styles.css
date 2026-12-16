@@ -899,6 +899,7 @@ code {
 }
 
 .form-row input[type="text"],
+.form-row input[type="password"],
 .form-row input[type="number"],
 .form-row input[type="date"],
 .form-row select {
@@ -1868,4 +1869,222 @@ code {
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(8px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* 本地离线 2FA (TOTP) 表单与弹窗样式 */
+.btn-totp-ready {
+  color: var(--accent) !important;
+  background: var(--accent-soft) !important;
+}
+
+.btn-totp-ready:hover:not(:disabled) {
+  background: rgba(0, 103, 192, 0.18) !important;
+}
+
+:root[data-theme="dark"] .btn-totp-ready:hover:not(:disabled) {
+  background: rgba(76, 194, 255, 0.24) !important;
+}
+
+.btn-totp-warn {
+  color: var(--warn) !important;
+  background: var(--warn-soft) !important;
+}
+
+.totp-form-box {
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  gap: 8px;
+}
+
+.totp-storage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.totp-storage-label {
+  font-size: 12px !important;
+  color: var(--text-secondary) !important;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.totp-inline-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.totp-inline-preview.ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.totp-inline-preview.err {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.totp-migrate-row {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.totp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.totp-meta-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.totp-storage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.totp-storage-pill.plain {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.totp-empty-box {
+  padding: 18px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.totp-empty-box p {
+  margin: 0;
+  font-size: 13px;
+}
+
+.totp-code-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.totp-code-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.totp-code-label {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.totp-countdown {
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.totp-countdown.expiring {
+  color: var(--warn);
+}
+
+.totp-code-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.totp-code-big {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 28px;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+  padding: 8px 16px;
+  cursor: pointer;
+  flex: 1;
+  text-align: center;
+  transition: border-color 0.15s, background 0.15s, transform 0.08s;
+}
+
+.totp-code-big:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.totp-code-big:active {
+  transform: scale(0.99);
+}
+
+.totp-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+}
+
+.totp-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.35s linear, background 0.2s ease;
+}
+
+.totp-progress-fill.expiring {
+  background: var(--warn);
+}
+
+.totp-next-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--warn);
+  padding-top: 2px;
+}
+
+.totp-next-code {
+  border: 1px solid rgba(180, 83, 9, 0.28);
+  background: var(--warn-soft);
+  color: var(--warn);
+  border-radius: 6px;
+  padding: 2px 9px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.totp-next-code:hover {
+  filter: brightness(0.95);
 }

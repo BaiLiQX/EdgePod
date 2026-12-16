@@ -26,6 +26,12 @@
     lastQuotaQueryMs: 0,
     quotaAutoPausedByError: false,
     countdownTimer: null,
+    totpClearRequested: false,
+    totpTab: "bound",
+    totpProfileId: "",
+    totpTimer: null,
+    totpLastCode: "",
+    totpLastNextCode: "",
   };
 
   const els = {
@@ -37,6 +43,7 @@
     clearSearchBtn: document.getElementById("clearSearchBtn"),
     refreshBtn: document.getElementById("refreshBtn"),
     themeBtn: document.getElementById("themeBtn"),
+    totpQuickBtn: document.getElementById("totpQuickBtn"),
     settingsBtn: document.getElementById("settingsBtn"),
     addBtn: document.getElementById("addBtn"),
     emptyAddBtn: document.getElementById("emptyAddBtn"),
@@ -69,6 +76,12 @@
     clearSubDateBtn: document.getElementById("clearSubDateBtn"),
     resetSubAutoBtn: document.getElementById("resetSubAutoBtn"),
     subExpiresHint: document.getElementById("subExpiresHint"),
+    fieldTotpSecret: document.getElementById("fieldTotpSecret"),
+    toggleTotpVisBtn: document.getElementById("toggleTotpVisBtn"),
+    clearTotpBtn: document.getElementById("clearTotpBtn"),
+    fieldTotpStorageMode: document.getElementById("fieldTotpStorageMode"),
+    profileTotpPreview: document.getElementById("profileTotpPreview"),
+    totpFieldHint: document.getElementById("totpFieldHint"),
     fieldDataDir: document.getElementById("fieldDataDir"),
     fieldProxy: document.getElementById("fieldProxy"),
     fieldNotes: document.getElementById("fieldNotes"),
@@ -101,6 +114,10 @@
     setRefreshSec: document.getElementById("setRefreshSec"),
     setQuotaRefreshMins: document.getElementById("setQuotaRefreshMins"),
     setQuotaOnFocus: document.getElementById("setQuotaOnFocus"),
+    setTotpStorageMode: document.getElementById("setTotpStorageMode"),
+    setMigrateTotpRow: document.getElementById("setMigrateTotpRow"),
+    setMigrateTotp: document.getElementById("setMigrateTotp"),
+    setMigrateTotpText: document.getElementById("setMigrateTotpText"),
     setTheme: document.getElementById("setTheme"),
     setConfigPath: document.getElementById("setConfigPath"),
     detectedEdgeHint: document.getElementById("detectedEdgeHint"),
@@ -172,6 +189,32 @@
     miniMetrics: document.getElementById("miniMetrics"),
     miniRefreshQuotaBtn: document.getElementById("miniRefreshQuotaBtn"),
     expandDashBtn: document.getElementById("expandDashBtn"),
+
+    // 本地 2FA 弹窗
+    totpModal: document.getElementById("totpModal"),
+    totpCloseIconBtn: document.getElementById("totpCloseIconBtn"),
+    totpCloseBtn: document.getElementById("totpCloseBtn"),
+    totpModeTabs: document.getElementById("totpModeTabs"),
+    totpBoundPanel: document.getElementById("totpBoundPanel"),
+    totpBoundSelectWrap: document.getElementById("totpBoundSelectWrap"),
+    totpProfileSelect: document.getElementById("totpProfileSelect"),
+    totpStorageBadge: document.getElementById("totpStorageBadge"),
+    totpEditProfileBtn: document.getElementById("totpEditProfileBtn"),
+    totpBoundEmpty: document.getElementById("totpBoundEmpty"),
+    totpSwitchAdhocBtn: document.getElementById("totpSwitchAdhocBtn"),
+    totpAdhocPanel: document.getElementById("totpAdhocPanel"),
+    totpAdhocInput: document.getElementById("totpAdhocInput"),
+    totpAdhocToggleVisBtn: document.getElementById("totpAdhocToggleVisBtn"),
+    totpAdhocClearBtn: document.getElementById("totpAdhocClearBtn"),
+    totpErrorCard: document.getElementById("totpErrorCard"),
+    totpDisplayCard: document.getElementById("totpDisplayCard"),
+    totpCodeLabel: document.getElementById("totpCodeLabel"),
+    totpCountdownText: document.getElementById("totpCountdownText"),
+    totpCodeBoxBtn: document.getElementById("totpCodeBoxBtn"),
+    totpCopyBtn: document.getElementById("totpCopyBtn"),
+    totpProgressFill: document.getElementById("totpProgressFill"),
+    totpNextRow: document.getElementById("totpNextRow"),
+    totpNextCodeBtn: document.getElementById("totpNextCodeBtn"),
   };
 
   function api() {
@@ -931,6 +974,18 @@
 
   function renderUtilityIcons(p) {
     const id = p.id;
+    const totpBtn = p.has_totp
+      ? `<button class="btn btn-ghost btn-icon-sm ${p.totp_readable ? "btn-totp-ready" : "btn-totp-warn"}" data-action="totp" data-id="${id}" data-tip="${
+          p.totp_readable
+            ? `查看 2FA 验证码（${p.totp_storage === "plain" ? "便携明文" : "DPAPI 本机加密"}）`
+            : "2FA 密钥无法在本机解密（可能来自其他电脑），点击查看或编辑重填"
+        }">
+           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+             <circle cx="7.2" cy="10" r="3.4" />
+             <path d="M10.6 10h6.6M14.6 10v2.6M17.2 10v2.2" stroke-linecap="round" stroke-linejoin="round" />
+           </svg>
+         </button>`
+      : "";
     const bindBtn = !p.is_active_codex && state.data?.codex_quota?.logged_in
       ? `<button class="btn btn-ghost btn-icon-sm" data-action="bind-codex" data-id="${id}" data-tip="关联为当前生效 Codex 账号">
            <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -939,6 +994,7 @@
          </button>`
       : "";
     return `
+      ${totpBtn}
       ${bindBtn}
       <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" data-tip="打开数据目录">
         <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
@@ -1091,6 +1147,11 @@
 
     if (action === "codex-login") {
       await startCodexDeviceLogin(prof);
+      return;
+    }
+
+    if (action === "totp") {
+      await openTotpModal(id);
       return;
     }
 
@@ -1296,14 +1357,181 @@
     }, 500);
   }
 
+  // ---- 本地离线 2FA (TOTP) 验证码弹窗 ----
+  function stopTotpTimer() {
+    if (state.totpTimer) {
+      clearInterval(state.totpTimer);
+      state.totpTimer = null;
+    }
+  }
+
+  function syncTotpTabs(tab) {
+    state.totpTab = tab === "adhoc" ? "adhoc" : "bound";
+    for (const btn of els.totpModeTabs.querySelectorAll(".mode-tab")) {
+      btn.classList.toggle("active", btn.dataset.totpTab === state.totpTab);
+    }
+    els.totpBoundPanel.classList.toggle("hidden", state.totpTab !== "bound");
+    els.totpAdhocPanel.classList.toggle("hidden", state.totpTab !== "adhoc");
+  }
+
+  function renderTotpResult(res, labelText) {
+    if (!res || !res.ok) {
+      state.totpLastCode = "";
+      state.totpLastNextCode = "";
+      els.totpDisplayCard.classList.add("hidden");
+      if (res?.message) {
+        els.totpErrorCard.textContent = res.message;
+        els.totpErrorCard.classList.remove("hidden");
+      } else {
+        els.totpErrorCard.classList.add("hidden");
+      }
+      return;
+    }
+
+    els.totpErrorCard.classList.add("hidden");
+    els.totpDisplayCard.classList.remove("hidden");
+    state.totpLastCode = res.code || "";
+    state.totpLastNextCode = res.next_code || "";
+
+    const extraMeta = [res.issuer, res.label].filter(Boolean).join(" · ");
+    els.totpCodeLabel.textContent = extraMeta
+      ? `${labelText}（${extraMeta}）`
+      : labelText;
+    els.totpCodeBoxBtn.textContent = res.formatted_code || res.code || "--- ---";
+
+    const period = Math.max(1, Number(res.period || 30));
+    const rem = Math.max(0, Number(res.remaining_seconds || 0));
+    const pct = Math.max(0, Math.min(100, (rem / period) * 100));
+    const expiring = rem <= 5;
+
+    els.totpCountdownText.textContent = `剩余 ${rem} 秒`;
+    els.totpCountdownText.classList.toggle("expiring", expiring);
+    els.totpProgressFill.style.width = `${pct.toFixed(1)}%`;
+    els.totpProgressFill.classList.toggle("expiring", expiring);
+
+    if (expiring && res.next_formatted_code) {
+      els.totpNextCodeBtn.textContent = res.next_formatted_code;
+      els.totpNextRow.classList.remove("hidden");
+    } else {
+      els.totpNextRow.classList.add("hidden");
+    }
+  }
+
+  function updateBoundTotpMeta(prof) {
+    if (!prof) {
+      els.totpStorageBadge.classList.add("hidden");
+      els.totpEditProfileBtn.classList.add("hidden");
+      return;
+    }
+    els.totpEditProfileBtn.classList.remove("hidden");
+    const isPlain = prof.totp_storage === "plain";
+    els.totpStorageBadge.textContent = isPlain ? "便携明文" : "DPAPI 本机加密";
+    els.totpStorageBadge.className = `totp-storage-pill ${isPlain ? "plain" : ""}`.trim();
+    els.totpStorageBadge.classList.remove("hidden");
+  }
+
+  async function refreshTotpModalCode() {
+    if (!api() || els.totpModal.classList.contains("hidden")) {
+      stopTotpTimer();
+      return;
+    }
+    if (state.totpTab === "bound") {
+      const pid = els.totpProfileSelect.value || state.totpProfileId;
+      const prof = findProfile(pid);
+      updateBoundTotpMeta(prof);
+      if (!prof) {
+        renderTotpResult(null, "");
+        return;
+      }
+      const res = await api().get_profile_totp(prof.id);
+      renderTotpResult(res, `${prof.name} · ${res?.digits || 6} 位验证码`);
+    } else {
+      const raw = els.totpAdhocInput.value.trim();
+      els.totpAdhocClearBtn.classList.toggle("hidden", !raw);
+      if (!raw) {
+        renderTotpResult(null, "");
+        return;
+      }
+      const res = await api().preview_totp(raw);
+      renderTotpResult(res, `临时离线算码 · ${res?.digits || 6} 位验证码`);
+    }
+  }
+
+  async function openTotpModal(preferProfileId = "") {
+    stopTotpTimer();
+    const boundProfiles = (state.data?.profiles || []).filter((p) => p.has_totp);
+
+    els.totpProfileSelect.innerHTML = boundProfiles
+      .map((p) => {
+        const tag = p.totp_readable ? "" : "（需重填）";
+        return `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}${tag}</option>`;
+      })
+      .join("");
+
+    const hasBound = boundProfiles.length > 0;
+    els.totpBoundSelectWrap.classList.toggle("hidden", !hasBound);
+    els.totpBoundEmpty.classList.toggle("hidden", hasBound);
+
+    if (preferProfileId && boundProfiles.some((p) => p.id === preferProfileId)) {
+      state.totpProfileId = preferProfileId;
+      els.totpProfileSelect.value = preferProfileId;
+      syncTotpTabs("bound");
+    } else if (hasBound) {
+      const activeBound = boundProfiles.find((p) => p.is_active_codex) || boundProfiles[0];
+      state.totpProfileId = activeBound.id;
+      els.totpProfileSelect.value = activeBound.id;
+      syncTotpTabs("bound");
+    } else {
+      state.totpProfileId = "";
+      syncTotpTabs("adhoc");
+    }
+
+    els.totpErrorCard.classList.add("hidden");
+    els.totpDisplayCard.classList.add("hidden");
+    els.totpModal.classList.remove("hidden");
+
+    await refreshTotpModalCode();
+    state.totpTimer = setInterval(refreshTotpModalCode, 1000);
+    if (state.totpTab === "adhoc") {
+      els.totpAdhocInput.focus();
+    }
+  }
+
+  function closeTotpModal() {
+    stopTotpTimer();
+    state.totpLastCode = "";
+    state.totpLastNextCode = "";
+    els.totpAdhocInput.value = "";
+    els.totpAdhocInput.type = "password";
+    els.totpAdhocToggleVisBtn.textContent = "显示";
+    els.totpAdhocClearBtn.classList.add("hidden");
+    els.totpErrorCard.classList.add("hidden");
+    els.totpDisplayCard.classList.add("hidden");
+    els.totpModal.classList.add("hidden");
+  }
+
+  async function copyTotpCode(code, label = "验证码") {
+    if (!code) return;
+    const res = await api().copy_to_clipboard(code);
+    showToast(res.ok ? `${label} ${code} 已复制到剪贴板` : res.message, res.ok ? "success" : "error", 2400);
+  }
+
   // ---- 新建 / 编辑配置弹窗 ----
   async function openProfileModal(editing = null) {
     state.editingProfile = editing;
     state.dirManuallyEdited = Boolean(editing);
     state.dirUnlocked = !editing;
+    state.totpClearRequested = false;
 
     els.profileFormErrors.classList.add("hidden");
     els.profileFormErrors.textContent = "";
+    els.fieldTotpSecret.value = "";
+    els.fieldTotpSecret.type = "password";
+    els.toggleTotpVisBtn.textContent = "显示";
+    els.profileTotpPreview.classList.add("hidden");
+    els.profileTotpPreview.textContent = "";
+
+    const defaultTotpMode = state.data?.settings?.totp_storage_mode || "dpapi";
 
     if (editing) {
       els.profileModalTitle.textContent = "编辑配置";
@@ -1321,6 +1549,24 @@
         : isManualSub
           ? "当前采用你的手动设置日期，后续自动查询不会覆盖它；点右上角可恢复自动识别。"
           : "留空时若关联当前生效 Codex 账号会自动识别到期时间；也可手动选择日期（适用于所有 AI 订阅）。";
+
+      if (editing.has_totp) {
+        els.fieldTotpStorageMode.value = editing.totp_storage || defaultTotpMode;
+        els.clearTotpBtn.classList.remove("hidden");
+        els.fieldTotpSecret.placeholder = "已保存 2FA 密钥（留空保持不变；输入新密钥可覆盖）";
+        if (!editing.totp_readable) {
+          els.totpFieldHint.textContent = "当前保存的 DPAPI 密钥无法在本机解密（可能拷贝自其他电脑），请重新粘贴 2FA 密钥，或点右上角清除。";
+        } else {
+          const modeName = editing.totp_storage === "plain" ? "便携明文" : "本机 DPAPI 加密";
+          els.totpFieldHint.textContent = `已保存 2FA 密钥（${modeName}）。留空保持不变；只切换下方存储方式并保存，会自动转换已有密钥。`;
+        }
+      } else {
+        els.fieldTotpStorageMode.value = defaultTotpMode;
+        els.clearTotpBtn.classList.add("hidden");
+        els.fieldTotpSecret.placeholder = "粘贴 Base32 密钥或 otpauth://totp/... 链接（留空则不设置）";
+        els.totpFieldHint.textContent = "支持标准 Base32 密钥（自动忽略空格/横杠）与 otpauth://totp/... 链接；纯本地离线计算，0 联网。";
+      }
+
       els.fieldDataDir.value = editing.data_dir;
       els.fieldDataDir.readOnly = true;
       els.browseDirBtn.disabled = true;
@@ -1339,6 +1585,10 @@
       els.fieldSubExpires.value = "";
       els.resetSubAutoBtn.classList.add("hidden");
       els.subExpiresHint.textContent = "留空时若关联当前生效 Codex 账号会自动识别到期时间；也可手动选择日期（适用于所有 AI 订阅）。";
+      els.fieldTotpStorageMode.value = defaultTotpMode;
+      els.clearTotpBtn.classList.add("hidden");
+      els.fieldTotpSecret.placeholder = "粘贴 Base32 密钥或 otpauth://totp/... 链接（留空则不设置）";
+      els.totpFieldHint.textContent = "支持标准 Base32 密钥（自动忽略空格/横杠）与 otpauth://totp/... 链接；纯本地离线计算，0 联网。";
       els.fieldDataDir.readOnly = false;
       els.browseDirBtn.disabled = false;
       els.unlockDirBtn.classList.add("hidden");
@@ -1352,6 +1602,33 @@
     els.profileModal.classList.remove("hidden");
     await updateCommandPreview();
     els.fieldName.focus();
+  }
+
+  let totpPreviewDebounce = null;
+  function scheduleProfileTotpPreview() {
+    clearTimeout(totpPreviewDebounce);
+    const val = els.fieldTotpSecret.value.trim();
+    if (val) {
+      state.totpClearRequested = false;
+    }
+    if (!val) {
+      els.profileTotpPreview.classList.add("hidden");
+      els.profileTotpPreview.textContent = "";
+      return;
+    }
+    totpPreviewDebounce = setTimeout(async () => {
+      if (!api()) return;
+      const res = await api().preview_totp(val);
+      if (els.fieldTotpSecret.value.trim() !== val) return;
+      if (res && res.ok) {
+        els.profileTotpPreview.className = "totp-inline-preview ok";
+        els.profileTotpPreview.textContent = `密钥校验通过 · 当前验证码 ${res.formatted_code}（剩余 ${res.remaining_seconds}s）`;
+      } else {
+        els.profileTotpPreview.className = "totp-inline-preview err";
+        els.profileTotpPreview.textContent = res?.message || "2FA 密钥格式无效";
+      }
+      els.profileTotpPreview.classList.remove("hidden");
+    }, 140);
   }
 
   let previewDebounce = null;
@@ -1403,6 +1680,9 @@
       allow_ms_sync: els.fieldAllowMsSync.checked,
       disable_extensions: els.fieldDisableExtensions.checked,
       subscription_expires_at: els.fieldSubExpires.value.trim(),
+      totp_secret_input: els.fieldTotpSecret.value.trim(),
+      totp_clear: state.totpClearRequested,
+      totp_storage_mode: els.fieldTotpStorageMode.value,
       proxy: els.fieldProxy.value.trim(),
       notes: els.fieldNotes.value.trim(),
     };
@@ -1502,6 +1782,14 @@
     els.setRefreshSec.value = String(s.auto_refresh_seconds ?? 3);
     els.setQuotaRefreshMins.value = String(s.quota_refresh_minutes ?? 0);
     els.setQuotaOnFocus.checked = Boolean(s.quota_refresh_on_focus);
+    els.setTotpStorageMode.value = s.totp_storage_mode || "dpapi";
+    const totpCount = (state.data.profiles || []).filter((p) => p.has_totp).length;
+    els.setMigrateTotp.checked = false;
+    els.setMigrateTotp.disabled = totpCount === 0;
+    els.setMigrateTotpRow.classList.toggle("disabled", totpCount === 0);
+    els.setMigrateTotpText.textContent = totpCount > 0
+      ? `保存时将当前 ${totpCount} 个配置的已有 2FA 密钥同步转换为上述模式`
+      : "当前尚无配置保存 2FA 密钥";
     els.setTheme.value = s.theme || "system";
     els.setConfigPath.value = state.data.config_path || "";
     els.detectedEdgeHint.textContent = state.data.detected_edge
@@ -1524,6 +1812,8 @@
       auto_refresh_seconds: Number(els.setRefreshSec.value),
       quota_refresh_minutes: Number(els.setQuotaRefreshMins.value),
       quota_refresh_on_focus: els.setQuotaOnFocus.checked,
+      totp_storage_mode: els.setTotpStorageMode.value,
+      migrate_existing_totp: els.setMigrateTotp.checked,
       theme: els.setTheme.value,
     });
     if (!res.ok) {
@@ -1547,6 +1837,10 @@
   }
 
   function closeAnyOpenModal() {
+    if (!els.totpModal.classList.contains("hidden")) {
+      closeTotpModal();
+      return true;
+    }
     if (!els.codexModal.classList.contains("hidden")) {
       closeCodexModal();
       return true;
@@ -1566,6 +1860,7 @@
     els.addBtn.addEventListener("click", () => openProfileModal(null));
     els.emptyAddBtn.addEventListener("click", () => openProfileModal(null));
     els.settingsBtn.addEventListener("click", openSettingsModal);
+    els.totpQuickBtn.addEventListener("click", () => openTotpModal(""));
     els.refreshBtn.addEventListener("click", () => refreshStatuses(true));
     els.themeBtn.addEventListener("click", cycleTheme);
 
@@ -1677,6 +1972,61 @@
     });
 
     els.profileForm.addEventListener("submit", onSubmitProfileForm);
+    els.fieldTotpSecret.addEventListener("input", scheduleProfileTotpPreview);
+    els.toggleTotpVisBtn.addEventListener("click", () => {
+      const hidden = els.fieldTotpSecret.type === "password";
+      els.fieldTotpSecret.type = hidden ? "text" : "password";
+      els.toggleTotpVisBtn.textContent = hidden ? "隐藏" : "显示";
+    });
+    els.clearTotpBtn.addEventListener("click", () => {
+      state.totpClearRequested = true;
+      els.fieldTotpSecret.value = "";
+      els.profileTotpPreview.classList.add("hidden");
+      els.clearTotpBtn.classList.add("hidden");
+      els.totpFieldHint.textContent = "已标记清除 2FA 密钥；点击「保存配置」后将从该配置移除。";
+    });
+
+    // 本地 2FA 弹窗事件
+    els.totpCloseIconBtn.addEventListener("click", closeTotpModal);
+    els.totpCloseBtn.addEventListener("click", closeTotpModal);
+    els.totpModal.addEventListener("click", (e) => {
+      if (e.target === els.totpModal) closeTotpModal();
+    });
+    els.totpModeTabs.addEventListener("click", (e) => {
+      const tab = e.target.closest(".mode-tab");
+      if (!tab) return;
+      syncTotpTabs(tab.dataset.totpTab);
+      refreshTotpModalCode();
+      if (state.totpTab === "adhoc") els.totpAdhocInput.focus();
+    });
+    els.totpSwitchAdhocBtn.addEventListener("click", () => {
+      syncTotpTabs("adhoc");
+      refreshTotpModalCode();
+      els.totpAdhocInput.focus();
+    });
+    els.totpProfileSelect.addEventListener("change", () => {
+      state.totpProfileId = els.totpProfileSelect.value;
+      refreshTotpModalCode();
+    });
+    els.totpEditProfileBtn.addEventListener("click", () => {
+      const prof = findProfile(els.totpProfileSelect.value || state.totpProfileId);
+      closeTotpModal();
+      if (prof) openProfileModal(prof);
+    });
+    els.totpAdhocInput.addEventListener("input", () => refreshTotpModalCode());
+    els.totpAdhocToggleVisBtn.addEventListener("click", () => {
+      const hidden = els.totpAdhocInput.type === "password";
+      els.totpAdhocInput.type = hidden ? "text" : "password";
+      els.totpAdhocToggleVisBtn.textContent = hidden ? "隐藏" : "显示";
+    });
+    els.totpAdhocClearBtn.addEventListener("click", () => {
+      els.totpAdhocInput.value = "";
+      refreshTotpModalCode();
+      els.totpAdhocInput.focus();
+    });
+    els.totpCodeBoxBtn.addEventListener("click", () => copyTotpCode(state.totpLastCode, "验证码"));
+    els.totpCopyBtn.addEventListener("click", () => copyTotpCode(state.totpLastCode, "验证码"));
+    els.totpNextCodeBtn.addEventListener("click", () => copyTotpCode(state.totpLastNextCode, "下一组验证码"));
     els.clearSubDateBtn.addEventListener("click", () => {
       els.fieldSubExpires.value = "";
       els.resetSubAutoBtn.classList.add("hidden");

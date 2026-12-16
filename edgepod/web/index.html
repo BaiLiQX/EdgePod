@@ -65,6 +65,14 @@
           </svg>
         </button>
 
+        <button id="totpQuickBtn" class="btn btn-subtle" data-tip="本地离线 2FA 验证码工具（支持已绑定配置与临时算码）">
+          <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+            <circle cx="7.2" cy="10" r="3.4" />
+            <path d="M10.6 10h6.6M14.6 10v2.6M17.2 10v2.2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>2FA</span>
+        </button>
+
         <button id="settingsBtn" class="btn btn-subtle" title="全局设置">
           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
             <circle cx="10" cy="10" r="2.7" />
@@ -336,6 +344,26 @@
           <div class="field-hint" id="subExpiresHint">当前生效 Codex 账号会自动只读解码到期时间并填充；手动修改后将优先采用你的手动日期。</div>
         </div>
 
+        <div class="form-row totp-form-box">
+          <div class="label-between">
+            <label for="fieldTotpSecret">本地 2FA 密钥（TOTP，可选 · 纯离线算码）</label>
+            <button type="button" id="clearTotpBtn" class="link-btn hidden">清除已保存密钥</button>
+          </div>
+          <div class="input-group">
+            <input id="fieldTotpSecret" type="password" class="mono" autocomplete="off" placeholder="粘贴 Base32 密钥或 otpauth://totp/... 链接（留空则不设置）" />
+            <button type="button" id="toggleTotpVisBtn" class="btn btn-subtle">显示</button>
+          </div>
+          <div class="totp-storage-row">
+            <label for="fieldTotpStorageMode" class="totp-storage-label">存储方式</label>
+            <select id="fieldTotpStorageMode">
+              <option value="dpapi">本机 DPAPI 加密（推荐 · 磁盘不存明文，仅当前 Windows 用户可解）</option>
+              <option value="plain">便携明文（跨设备拷走即用 · 明文存在 profiles.json）</option>
+            </select>
+          </div>
+          <div id="profileTotpPreview" class="totp-inline-preview hidden"></div>
+          <div class="field-hint" id="totpFieldHint">支持标准 Base32 密钥（自动忽略空格/横杠）与 otpauth://totp/... 链接；纯本地离线计算，0 联网。</div>
+        </div>
+
         <div class="form-row">
           <label for="fieldNotes">备注</label>
           <input id="fieldNotes" type="text" placeholder="例如：美区 Plus 订阅 / 邮箱尾号 8821 / 工作专用" />
@@ -480,6 +508,18 @@
         </div>
 
         <div class="form-row">
+          <label for="setTotpStorageMode">2FA 密钥默认存储方式（可随时切换）</label>
+          <select id="setTotpStorageMode">
+            <option value="dpapi">本机 DPAPI 加密（推荐 · 磁盘不存明文，仅当前 Windows 用户可解）</option>
+            <option value="plain">便携明文（跨设备即拷即用 · profiles.json 中明文保存）</option>
+          </select>
+          <label class="checkbox-row totp-migrate-row" id="setMigrateTotpRow">
+            <input id="setMigrateTotp" type="checkbox" />
+            <span id="setMigrateTotpText">保存时将所有已有 2FA 密钥同步转换为上述模式</span>
+          </label>
+        </div>
+
+        <div class="form-row">
           <label>本地配置文件位置</label>
           <div class="input-group">
             <input id="setConfigPath" type="text" class="mono" readonly />
@@ -555,6 +595,85 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-subtle hidden" id="codexRetryBtn">重新发起登录</button>
           <button type="button" class="btn btn-subtle" id="codexCancelBtn">取消登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 本地离线 2FA (TOTP) 验证码弹窗 -->
+  <div id="totpModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2>本地 2FA 验证码</h2>
+          <p class="modal-subtitle">RFC 6238 TOTP 纯本地离线算码 · 0 联网 · 点击验证码即可复制</p>
+        </div>
+        <button class="icon-close" id="totpCloseIconBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="codex-mode-tabs" id="totpModeTabs" role="tablist">
+          <button type="button" class="mode-tab active" data-totp-tab="bound">已绑定配置</button>
+          <button type="button" class="mode-tab" data-totp-tab="adhoc">临时算码（不保存）</button>
+        </div>
+
+        <!-- 已绑定配置选择区 -->
+        <div id="totpBoundPanel" class="totp-panel">
+          <div id="totpBoundSelectWrap" class="form-row">
+            <div class="label-between">
+              <label for="totpProfileSelect">选择配置</label>
+              <div class="totp-meta-right">
+                <span id="totpStorageBadge" class="totp-storage-pill hidden"></span>
+                <button type="button" id="totpEditProfileBtn" class="link-btn hidden">编辑密钥</button>
+              </div>
+            </div>
+            <select id="totpProfileSelect"></select>
+          </div>
+          <div id="totpBoundEmpty" class="totp-empty-box hidden">
+            <p>还没有配置绑定 2FA 密钥。</p>
+            <p class="field-hint">你可以在任意配置的「编辑配置」中填入 2FA 密钥，或切换到「临时算码」直接粘贴使用。</p>
+            <button type="button" id="totpSwitchAdhocBtn" class="btn btn-subtle btn-sm">去临时算码</button>
+          </div>
+        </div>
+
+        <!-- 临时算码输入区 -->
+        <div id="totpAdhocPanel" class="totp-panel hidden">
+          <div class="form-row">
+            <div class="label-between">
+              <label for="totpAdhocInput">临时 2FA 密钥（关闭弹窗即清除，绝不写入磁盘）</label>
+              <button type="button" id="totpAdhocClearBtn" class="link-btn hidden">清空</button>
+            </div>
+            <div class="input-group">
+              <input id="totpAdhocInput" type="password" class="mono" autocomplete="off" placeholder="粘贴 Base32 密钥或 otpauth://totp/... 链接" />
+              <button type="button" id="totpAdhocToggleVisBtn" class="btn btn-subtle">显示</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 错误/提示区 -->
+        <div id="totpErrorCard" class="form-errors hidden"></div>
+
+        <!-- 实时验证码卡片 -->
+        <div id="totpDisplayCard" class="totp-code-card hidden">
+          <div class="totp-code-top">
+            <span id="totpCodeLabel" class="totp-code-label">6 位动态验证码</span>
+            <span id="totpCountdownText" class="totp-countdown">剩余 -- 秒</span>
+          </div>
+          <div class="totp-code-main">
+            <button type="button" id="totpCodeBoxBtn" class="totp-code-big mono" data-tip="点击直接复制验证码">--- ---</button>
+            <button type="button" id="totpCopyBtn" class="btn btn-primary btn-sm">复制验证码</button>
+          </div>
+          <div class="totp-progress-track">
+            <div id="totpProgressFill" class="totp-progress-fill" style="width: 100%"></div>
+          </div>
+          <div id="totpNextRow" class="totp-next-row hidden">
+            <span>即将刷新 · 下一组：</span>
+            <button type="button" id="totpNextCodeBtn" class="totp-next-code mono" data-tip="点击复制下一组验证码">--- ---</button>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-subtle" id="totpCloseBtn">关闭</button>
         </div>
       </div>
     </div>
