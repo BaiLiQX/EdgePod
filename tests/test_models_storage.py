@@ -106,6 +106,8 @@ class TestModelsAndStorage(unittest.TestCase):
             # 文件不存在返回默认配置
             default_cfg = store.load()
             self.assertEqual(default_cfg.settings.profiles_root, DEFAULT_PROFILES_ROOT)
+            self.assertFalse(default_cfg.settings.auto_check_updates)
+            self.assertEqual(default_cfg.settings.ignored_update_version, "")
             self.assertEqual(default_cfg.profiles, [])
 
             # 保存与重新加载
@@ -114,6 +116,8 @@ class TestModelsAndStorage(unittest.TestCase):
                     profiles_root=r"D:\Edge-Profiles",
                     edge_exe="",
                     auto_refresh_seconds=5,
+                    auto_check_updates=True,
+                    ignored_update_version="1.2.8",
                 ),
                 profiles=[
                     Profile(
@@ -129,6 +133,8 @@ class TestModelsAndStorage(unittest.TestCase):
             store.save(cfg)
             loaded = store.load()
             self.assertEqual(loaded.settings.auto_refresh_seconds, 5)
+            self.assertTrue(loaded.settings.auto_check_updates)
+            self.assertEqual(loaded.settings.ignored_update_version, "1.2.8")
             self.assertEqual(len(loaded.profiles), 1)
             self.assertEqual(loaded.profiles[0].name, "ChatGPT Plus")
             self.assertTrue(loaded.profiles[0].app_mode)

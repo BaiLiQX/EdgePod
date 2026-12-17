@@ -2249,3 +2249,236 @@ code {
   margin: 4px 6px;
   background: var(--border-subtle);
 }
+
+/* 顶栏更新提示徽章 */
+.update-badge-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 103, 192, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+}
+
+.update-badge-btn:hover {
+  background: rgba(0, 103, 192, 0.18);
+  border-color: var(--accent);
+}
+
+:root[data-theme="dark"] .update-badge-btn {
+  border-color: rgba(76, 194, 255, 0.34);
+}
+
+:root[data-theme="dark"] .update-badge-btn:hover {
+  background: rgba(76, 194, 255, 0.22);
+}
+
+.update-badge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* 设置弹窗中的软件更新卡片 */
+.update-settings-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tray);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-settings-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.update-settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.update-sub-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* 更新详情弹窗 */
+.update-summary-card {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tray);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-version-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.update-ver-pill.accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.update-ver-arrow {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.update-state-tag {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.update-state-tag.has-update {
+  color: var(--accent);
+}
+
+.update-state-tag.up-to-date {
+  color: var(--success);
+}
+
+.update-state-tag.error {
+  color: var(--danger);
+}
+
+.update-meta-line {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.update-notice-box {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(217, 119, 6, 0.28);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.update-notes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.update-notes-box {
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.update-progress-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-tray);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.update-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.update-progress-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #0ea5a4);
+  transition: width 0.2s ease;
+}
+
+.update-verify-badge {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--success);
+}
+
+.update-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-footer-left,
+.update-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

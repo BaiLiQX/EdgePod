@@ -33,6 +33,10 @@
     totpLastCode: "",
     totpLastNextCode: "",
     openMenuProfileId: "",
+    updateStatus: null,
+    updatePollTimer: null,
+    updateCheckBusy: false,
+    updateAutoCheckedOnce: false,
   };
 
   const els = {
@@ -40,6 +44,8 @@
     searchInput: document.getElementById("searchInput"),
     clearSearchBtn: document.getElementById("clearSearchBtn"),
     settingsBtn: document.getElementById("settingsBtn"),
+    updateBadgeBtn: document.getElementById("updateBadgeBtn"),
+    updateBadgeText: document.getElementById("updateBadgeText"),
     addBtn: document.getElementById("addBtn"),
     emptyAddBtn: document.getElementById("emptyAddBtn"),
     filterPills: document.getElementById("filterPills"),
@@ -118,6 +124,10 @@
     setMigrateTotp: document.getElementById("setMigrateTotp"),
     setMigrateTotpText: document.getElementById("setMigrateTotpText"),
     setAutoTotpFloat: document.getElementById("setAutoTotpFloat"),
+    setAutoCheckUpdates: document.getElementById("setAutoCheckUpdates"),
+    settingsUpdateStatusText: document.getElementById("settingsUpdateStatusText"),
+    settingsOpenUpdateBtn: document.getElementById("settingsOpenUpdateBtn"),
+    settingsCheckUpdateBtn: document.getElementById("settingsCheckUpdateBtn"),
     setTheme: document.getElementById("setTheme"),
     setConfigPath: document.getElementById("setConfigPath"),
     detectedEdgeHint: document.getElementById("detectedEdgeHint"),
@@ -216,6 +226,33 @@
     totpProgressFill: document.getElementById("totpProgressFill"),
     totpNextRow: document.getElementById("totpNextRow"),
     totpNextCodeBtn: document.getElementById("totpNextCodeBtn"),
+
+    // 软件更新弹窗
+    updateModal: document.getElementById("updateModal"),
+    updateModalTitle: document.getElementById("updateModalTitle"),
+    updateModalSubtitle: document.getElementById("updateModalSubtitle"),
+    updateCloseIconBtn: document.getElementById("updateCloseIconBtn"),
+    updateCurrentVerPill: document.getElementById("updateCurrentVerPill"),
+    updateVerArrow: document.getElementById("updateVerArrow"),
+    updateLatestVerPill: document.getElementById("updateLatestVerPill"),
+    updateStateTag: document.getElementById("updateStateTag"),
+    updateMetaLine: document.getElementById("updateMetaLine"),
+    updateErrorBox: document.getElementById("updateErrorBox"),
+    updateCapabilityNotice: document.getElementById("updateCapabilityNotice"),
+    updateNotesWrap: document.getElementById("updateNotesWrap"),
+    updateNotesBox: document.getElementById("updateNotesBox"),
+    updateProgressBox: document.getElementById("updateProgressBox"),
+    updateProgressLabel: document.getElementById("updateProgressLabel"),
+    updateProgressMeta: document.getElementById("updateProgressMeta"),
+    updateProgressFill: document.getElementById("updateProgressFill"),
+    updateVerifyBadge: document.getElementById("updateVerifyBadge"),
+    updateOpenGithubBtn: document.getElementById("updateOpenGithubBtn"),
+    updateIgnoreBtn: document.getElementById("updateIgnoreBtn"),
+    updateRecheckBtn: document.getElementById("updateRecheckBtn"),
+    updateCancelDownloadBtn: document.getElementById("updateCancelDownloadBtn"),
+    updateDownloadBtn: document.getElementById("updateDownloadBtn"),
+    updateApplyBtn: document.getElementById("updateApplyBtn"),
+    updateCloseBtn: document.getElementById("updateCloseBtn"),
   };
 
   function api() {
@@ -265,14 +302,22 @@
   async function loadFullState() {
     const res = await api().get_state();
     state.data = res;
+    state.updateStatus = res.update || null;
     applyTheme(res.settings.theme);
     renderAll();
+    renderUpdateIndicators();
     restartAutoRefresh();
     startCountdownTicker();
     if (res.codex_exe) {
       await refreshCodexQuota({ manual: false, force: true });
     }
     scheduleNextQuotaAutoRefresh();
+    if (res.settings?.auto_check_updates && !state.updateAutoCheckedOnce) {
+      state.updateAutoCheckedOnce = true;
+      setTimeout(() => {
+        triggerUpdateCheck({ silent: true, openModalOnUpdate: false });
+      }, 1200);
+    }
   }
 
   function startCountdownTicker() {
@@ -1771,8 +1816,10 @@
       ? `保存时将当前 ${totpCount} 个配置的已有 2FA 密钥同步转换为上述模式`
       : "当前尚无配置保存 2FA 密钥";
     els.setAutoTotpFloat.checked = s.auto_totp_float !== false;
+    els.setAutoCheckUpdates.checked = Boolean(s.auto_check_updates);
     els.setTheme.value = s.theme || "system";
     els.setConfigPath.value = state.data.config_path || "";
+    renderSettingsUpdateSummary();
     els.detectedEdgeHint.textContent = state.data.detected_edge
       ? `自动探测结果：${state.data.detected_edge}`
       : "当前未自动探测到 msedge.exe，请点击右侧「浏览…」手动指定。";
@@ -1796,6 +1843,7 @@
       totp_storage_mode: els.setTotpStorageMode.value,
       migrate_existing_totp: els.setMigrateTotp.checked,
       auto_totp_float: els.setAutoTotpFloat.checked,
+      auto_check_updates: els.setAutoCheckUpdates.checked,
       theme: els.setTheme.value,
     });
     if (!res.ok) {
@@ -1812,6 +1860,405 @@
     scheduleNextQuotaAutoRefresh();
     showToast(res.message, "success");
     setStatus(res.message);
+  }
+
+  // ---- 软件更新（GitHub Releases 检测、校验与便携版自更新） ----
+  function formatFileSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function formatPublishDate(isoStr) {
+    if (!isoStr) return "";
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return "";
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, "0");
+    const d = String(dt.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function stopUpdatePolling() {
+    if (state.updatePollTimer) {
+      clearInterval(state.updatePollTimer);
+      state.updatePollTimer = null;
+    }
+  }
+
+  function startUpdatePolling() {
+    stopUpdatePolling();
+    state.updatePollTimer = setInterval(async () => {
+      if (!api()) return;
+      try {
+        const st = await api().get_update_status();
+        state.updateStatus = st;
+        renderUpdateIndicators();
+        if (!els.updateModal.classList.contains("hidden")) {
+          renderUpdateModal();
+        }
+        const phase = st?.phase || "idle";
+        if (!["downloading", "verifying", "extracting"].includes(phase)) {
+          stopUpdatePolling();
+          if (phase === "ready") {
+            showToast(`v${st.staged_version} 已下载并校验就绪，点击「立即重启并更新」即可完成升级。`, "success", 5000);
+          } else if (phase === "error" && st.error) {
+            showToast(st.error, "error", 5000);
+          }
+        }
+      } catch (_err) {
+        stopUpdatePolling();
+      }
+    }, 350);
+  }
+
+  function renderSettingsUpdateSummary() {
+    const curVer = state.data?.version || "--";
+    const st = state.updateStatus;
+    const rel = st?.release;
+    const phase = st?.phase || "idle";
+
+    els.settingsCheckUpdateBtn.disabled = state.updateCheckBusy || ["downloading", "verifying", "extracting", "applying"].includes(phase);
+    els.settingsCheckUpdateBtn.textContent = state.updateCheckBusy ? "检查中…" : "检查更新";
+
+    let summary = `当前版本 v${curVer} · 点击右侧手动检查 GitHub Releases`;
+    let showOpenBtn = false;
+
+    if (phase === "downloading" || phase === "verifying" || phase === "extracting") {
+      summary = st.message || `正在准备更新（${Math.round(st.percent || 0)}%）…`;
+      showOpenBtn = true;
+    } else if (phase === "ready") {
+      summary = `新版本 v${st.staged_version} 已下载就绪，点击「查看更新」立即重启生效`;
+      showOpenBtn = true;
+    } else if (rel && rel.ok) {
+      if (rel.has_update) {
+        const ignored = state.data?.settings?.ignored_update_version || "";
+        const ignoredHint = ignored && ignored === rel.latest_version ? "（已忽略提醒）" : "";
+        summary = `当前 v${curVer} · 发现新版本 v${rel.latest_version}${ignoredHint}`;
+        showOpenBtn = true;
+      } else {
+        summary = `当前 v${curVer} · 已是最新版本`;
+      }
+    } else if (st?.error) {
+      summary = `当前 v${curVer} · 上次检查失败：${st.error}`;
+      showOpenBtn = true;
+    }
+
+    els.settingsUpdateStatusText.textContent = summary;
+    els.settingsOpenUpdateBtn.classList.toggle("hidden", !showOpenBtn);
+  }
+
+  function renderUpdateIndicators() {
+    const st = state.updateStatus;
+    const rel = st?.release;
+    const phase = st?.phase || "idle";
+    const ignored = state.data?.settings?.ignored_update_version || st?.ignored_version || "";
+
+    let showBadge = false;
+    let badgeText = "";
+
+    if (phase === "downloading") {
+      showBadge = true;
+      badgeText = `更新下载中 ${Math.round(st.percent || 0)}%`;
+    } else if (phase === "verifying" || phase === "extracting") {
+      showBadge = true;
+      badgeText = "校验更新中…";
+    } else if (phase === "ready") {
+      showBadge = true;
+      badgeText = `可重启更新 v${st.staged_version}`;
+    } else if (phase === "applying") {
+      showBadge = true;
+      badgeText = "正在应用更新…";
+    } else if (rel && rel.ok && rel.has_update && rel.latest_version !== ignored) {
+      showBadge = true;
+      badgeText = `新版本 v${rel.latest_version}`;
+    }
+
+    els.updateBadgeBtn.classList.toggle("hidden", !showBadge);
+    if (showBadge) {
+      els.updateBadgeText.textContent = badgeText;
+    }
+    if (!els.settingsModal.classList.contains("hidden")) {
+      renderSettingsUpdateSummary();
+    }
+  }
+
+  function renderUpdateModal() {
+    const curVer = state.data?.version || state.updateStatus?.current_version || "--";
+    const st = state.updateStatus || {};
+    const rel = st.release || null;
+    const cap = st.capability || {};
+    const phase = st.phase || "idle";
+    const busyDownload = ["downloading", "verifying", "extracting"].includes(phase);
+    const isApplying = phase === "applying";
+    const hasUpdate = Boolean(rel && rel.ok && rel.has_update);
+
+    els.updateCurrentVerPill.textContent = `当前 v${curVer}`;
+
+    if (hasUpdate) {
+      els.updateVerArrow.classList.remove("hidden");
+      els.updateLatestVerPill.textContent = `最新 v${rel.latest_version}`;
+      els.updateLatestVerPill.classList.remove("hidden");
+      els.updateModalTitle.textContent = `发现新版本 v${rel.latest_version}`;
+    } else {
+      els.updateVerArrow.classList.add("hidden");
+      els.updateLatestVerPill.classList.add("hidden");
+      els.updateModalTitle.textContent = "软件更新";
+    }
+
+    // 状态标签
+    els.updateStateTag.className = "update-state-tag";
+    if (state.updateCheckBusy || phase === "checking") {
+      els.updateStateTag.textContent = "正在检查…";
+    } else if (phase === "error" || (rel && !rel.ok)) {
+      els.updateStateTag.textContent = "更新异常";
+      els.updateStateTag.classList.add("error");
+    } else if (phase === "ready") {
+      els.updateStateTag.textContent = "已就绪，待重启";
+      els.updateStateTag.classList.add("has-update");
+    } else if (isApplying) {
+      els.updateStateTag.textContent = "正在更新并重启…";
+      els.updateStateTag.classList.add("has-update");
+    } else if (busyDownload) {
+      els.updateStateTag.textContent = phase === "downloading" ? "下载中" : "校验解压中";
+      els.updateStateTag.classList.add("has-update");
+    } else if (hasUpdate) {
+      els.updateStateTag.textContent = "可更新";
+      els.updateStateTag.classList.add("has-update");
+    } else if (rel && rel.ok) {
+      els.updateStateTag.textContent = "已是最新";
+      els.updateStateTag.classList.add("up-to-date");
+    } else {
+      els.updateStateTag.textContent = "待检查";
+    }
+
+    // 元信息行
+    const metaParts = [];
+    if (rel && rel.ok) {
+      if (rel.published_at) {
+        const d = formatPublishDate(rel.published_at);
+        if (d) metaParts.push(`发布日期：${d}`);
+      }
+      if (rel.asset_name) {
+        const sizeTxt = formatFileSize(rel.asset_size);
+        metaParts.push(sizeTxt ? `安装包：${rel.asset_name}（${sizeTxt}）` : `安装包：${rel.asset_name}`);
+      }
+      if (!rel.has_update) {
+        metaParts.push("当前已运行最新正式版本。");
+      }
+    } else if (state.updateCheckBusy) {
+      metaParts.push("正在连接 GitHub Releases 查询最新版本…");
+    } else {
+      metaParts.push("点击「重新检查」查询 GitHub Releases 最新版本。");
+    }
+    els.updateMetaLine.textContent = metaParts.join(" · ");
+
+    // 错误提示
+    const errText = st.error || (rel && !rel.ok ? rel.error : "");
+    if (errText) {
+      els.updateErrorBox.textContent = errText;
+      els.updateErrorBox.classList.remove("hidden");
+    } else {
+      els.updateErrorBox.textContent = "";
+      els.updateErrorBox.classList.add("hidden");
+    }
+
+    // 自更新能力降级提示（源码模式 / 只读目录 / 缺资产）
+    const canSelf = hasUpdate ? Boolean(rel.can_self_update && cap.can_self_update !== false) : Boolean(cap.can_self_update);
+    const selfReason = (rel && rel.self_update_reason) || cap.reason || "";
+    if (hasUpdate && !canSelf && selfReason) {
+      els.updateCapabilityNotice.textContent = selfReason;
+      els.updateCapabilityNotice.classList.remove("hidden");
+    } else {
+      els.updateCapabilityNotice.textContent = "";
+      els.updateCapabilityNotice.classList.add("hidden");
+    }
+
+    // 更新日志
+    const notes = (rel && rel.ok && rel.release_notes) ? rel.release_notes.trim() : "";
+    if (notes) {
+      els.updateNotesBox.textContent = notes;
+      els.updateNotesWrap.classList.remove("hidden");
+    } else {
+      els.updateNotesBox.textContent = "";
+      els.updateNotesWrap.classList.add("hidden");
+    }
+
+    // 下载 / 校验进度区
+    const showProgress = busyDownload || phase === "ready" || isApplying;
+    els.updateProgressBox.classList.toggle("hidden", !showProgress);
+    if (showProgress) {
+      els.updateProgressLabel.textContent = st.message || "处理中…";
+      const pct = Math.max(0, Math.min(100, Number(st.percent || 0)));
+      els.updateProgressFill.style.width = `${pct}%`;
+      if (phase === "downloading") {
+        const doneTxt = formatFileSize(st.downloaded_bytes) || "0 B";
+        const totalTxt = formatFileSize(st.total_bytes);
+        els.updateProgressMeta.textContent = totalTxt
+          ? `${doneTxt} / ${totalTxt} (${pct.toFixed(0)}%)`
+          : doneTxt;
+      } else {
+        els.updateProgressMeta.textContent = `${pct.toFixed(0)}%`;
+      }
+      if (phase === "ready") {
+        els.updateVerifyBadge.textContent = st.sha256_verified
+          ? "✓ 已通过 SHA-256 完整性校验 · 替换时自动保留 data/profiles.json 且不关闭正在运行的隔离 Edge"
+          : "✓ 更新包已校验结构并解压就绪 · 替换时自动保留 data/profiles.json";
+        els.updateVerifyBadge.classList.remove("hidden");
+      } else {
+        els.updateVerifyBadge.classList.add("hidden");
+      }
+    }
+
+    // 底部按钮状态
+    const ignored = state.data?.settings?.ignored_update_version || st.ignored_version || "";
+    const showIgnore = hasUpdate && !busyDownload && !isApplying && phase !== "ready" && rel.latest_version !== ignored;
+    els.updateIgnoreBtn.classList.toggle("hidden", !showIgnore);
+    els.updateOpenGithubBtn.disabled = isApplying;
+
+    els.updateRecheckBtn.classList.toggle("hidden", busyDownload || isApplying || phase === "ready");
+    els.updateRecheckBtn.disabled = state.updateCheckBusy;
+    els.updateRecheckBtn.textContent = state.updateCheckBusy ? "检查中…" : "重新检查";
+
+    els.updateCancelDownloadBtn.classList.toggle("hidden", !busyDownload);
+    els.updateDownloadBtn.classList.toggle("hidden", !(hasUpdate && canSelf && !busyDownload && phase !== "ready" && !isApplying));
+    els.updateApplyBtn.classList.toggle("hidden", !(phase === "ready" || isApplying));
+    els.updateApplyBtn.disabled = isApplying;
+    els.updateApplyBtn.textContent = isApplying ? "正在重启并应用更新…" : "立即重启并更新";
+
+    els.updateCloseBtn.disabled = isApplying;
+    els.updateCloseBtn.textContent = phase === "ready" ? "稍后重启" : "关闭";
+    els.updateCloseIconBtn.disabled = isApplying;
+  }
+
+  function openUpdateModal() {
+    els.updateModal.classList.remove("hidden");
+    renderUpdateModal();
+    const phase = state.updateStatus?.phase || "idle";
+    if (["downloading", "verifying", "extracting"].includes(phase)) {
+      startUpdatePolling();
+    }
+  }
+
+  function closeUpdateModal() {
+    if (state.updateStatus?.phase === "applying") return;
+    els.updateModal.classList.add("hidden");
+  }
+
+  async function triggerUpdateCheck({ silent = false, openModalOnUpdate = false } = {}) {
+    if (state.updateCheckBusy || !api()) return;
+    state.updateCheckBusy = true;
+    renderSettingsUpdateSummary();
+    if (!els.updateModal.classList.contains("hidden")) {
+      renderUpdateModal();
+    }
+    try {
+      const res = await api().check_for_updates();
+      state.updateStatus = res.status || state.updateStatus;
+      renderUpdateIndicators();
+      const rel = res.release || state.updateStatus?.release;
+      if (res.ok && rel) {
+        if (rel.has_update) {
+          if (openModalOnUpdate) {
+            closeModal("settingsModal");
+            openUpdateModal();
+          } else if (!silent) {
+            renderUpdateModal();
+          }
+        } else if (!silent) {
+          showToast(`当前已是最新版本（v${state.data?.version || rel.current_version}）。`, "success");
+        }
+      } else if (!silent) {
+        showToast(res.error || "检查更新失败，请检查网络或系统代理。", "error", 4800);
+      }
+    } catch (err) {
+      if (!silent) {
+        showToast(`检查更新失败：${err}`, "error", 4800);
+      }
+    } finally {
+      state.updateCheckBusy = false;
+      renderSettingsUpdateSummary();
+      if (!els.updateModal.classList.contains("hidden")) {
+        renderUpdateModal();
+      }
+    }
+  }
+
+  async function onStartUpdateDownload() {
+    if (!api()) return;
+    const res = await api().start_update_download();
+    if (res.status) state.updateStatus = res.status;
+    renderUpdateIndicators();
+    renderUpdateModal();
+    if (!res.ok) {
+      showToast(res.error || "无法开始下载更新。", "error", 4500);
+      return;
+    }
+    if (res.already_ready) {
+      showToast("更新包已就绪，可直接点击重启并更新。", "info");
+      return;
+    }
+    startUpdatePolling();
+  }
+
+  async function onCancelUpdateDownload() {
+    if (!api()) return;
+    stopUpdatePolling();
+    const res = await api().cancel_update_download();
+    if (res.status) state.updateStatus = res.status;
+    renderUpdateIndicators();
+    renderUpdateModal();
+    showToast("已取消更新下载。", "info");
+  }
+
+  async function onApplyDownloadedUpdate() {
+    if (!api()) return;
+    els.updateApplyBtn.disabled = true;
+    const res = await api().apply_downloaded_update();
+    if (!res.ok) {
+      els.updateApplyBtn.disabled = false;
+      showToast(res.error || "启动更新程序失败。", "error", 5000);
+      return;
+    }
+    state.updateStatus = {
+      ...(state.updateStatus || {}),
+      phase: "applying",
+      message: res.message || "正在退出并应用更新，完成后将自动重启…",
+      percent: 100,
+    };
+    renderUpdateIndicators();
+    renderUpdateModal();
+    showToast(res.message || "正在重启并应用更新…", "info", 5000);
+  }
+
+  async function onIgnoreUpdateVersion() {
+    const ver = state.updateStatus?.release?.latest_version || "";
+    if (!ver || !api()) return;
+    const res = await api().ignore_update_version(ver);
+    if (!res.ok) {
+      showToast(res.message || "操作失败。", "error");
+      return;
+    }
+    if (res.state) {
+      state.data = { ...state.data, settings: res.state.settings };
+    }
+    if (state.updateStatus) {
+      state.updateStatus.ignored_version = ver;
+    }
+    renderUpdateIndicators();
+    closeUpdateModal();
+    showToast(res.message || `已忽略 v${ver} 更新提醒。`, "info");
+  }
+
+  async function onOpenReleasePage() {
+    if (!api()) return;
+    const url = state.updateStatus?.release?.release_url || "";
+    const res = await api().open_release_page(url);
+    if (!res.ok) {
+      showToast(res.message || "无法打开 GitHub Releases 页面。", "error");
+    }
   }
 
   function closeModal(modalId) {
@@ -1831,6 +2278,10 @@
       closeCodexModal();
       return true;
     }
+    if (!els.updateModal.classList.contains("hidden")) {
+      closeUpdateModal();
+      return true;
+    }
     for (const id of ["profileModal", "deleteModal", "settingsModal"]) {
       const m = document.getElementById(id);
       if (m && !m.classList.contains("hidden")) {
@@ -1846,6 +2297,27 @@
     els.addBtn.addEventListener("click", () => openProfileModal(null));
     els.emptyAddBtn.addEventListener("click", () => openProfileModal(null));
     els.settingsBtn.addEventListener("click", openSettingsModal);
+    els.updateBadgeBtn.addEventListener("click", openUpdateModal);
+    els.settingsCheckUpdateBtn.addEventListener("click", () => {
+      triggerUpdateCheck({ silent: false, openModalOnUpdate: true });
+    });
+    els.settingsOpenUpdateBtn.addEventListener("click", () => {
+      closeModal("settingsModal");
+      openUpdateModal();
+    });
+    els.updateCloseIconBtn.addEventListener("click", closeUpdateModal);
+    els.updateCloseBtn.addEventListener("click", closeUpdateModal);
+    els.updateRecheckBtn.addEventListener("click", () => {
+      triggerUpdateCheck({ silent: false, openModalOnUpdate: false });
+    });
+    els.updateDownloadBtn.addEventListener("click", onStartUpdateDownload);
+    els.updateCancelDownloadBtn.addEventListener("click", onCancelUpdateDownload);
+    els.updateApplyBtn.addEventListener("click", onApplyDownloadedUpdate);
+    els.updateIgnoreBtn.addEventListener("click", onIgnoreUpdateVersion);
+    els.updateOpenGithubBtn.addEventListener("click", onOpenReleasePage);
+    els.updateModal.addEventListener("click", (e) => {
+      if (e.target === els.updateModal) closeUpdateModal();
+    });
     els.openTotpToolFromSettingsBtn.addEventListener("click", () => {
       closeModal("settingsModal");
       openTotpModal("");

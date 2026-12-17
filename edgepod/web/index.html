@@ -29,6 +29,10 @@
           </svg>
         </div>
         <h1>EdgePod</h1>
+        <button id="updateBadgeBtn" class="update-badge-btn hidden" data-tip="发现新版本，点击查看更新内容并一键升级">
+          <span class="update-badge-dot"></span>
+          <span id="updateBadgeText">发现新版本</span>
+        </button>
       </div>
 
       <div class="topbar-actions">
@@ -508,6 +512,29 @@
           </label>
         </div>
 
+        <div class="form-row update-settings-box">
+          <div class="update-settings-head">
+            <div>
+              <div class="switch-title">软件更新</div>
+              <div class="switch-desc" id="settingsUpdateStatusText">当前版本 · 点击右侧手动检查 GitHub Releases</div>
+            </div>
+            <div class="update-settings-actions">
+              <button type="button" id="settingsOpenUpdateBtn" class="btn btn-primary btn-xs hidden">查看更新</button>
+              <button type="button" id="settingsCheckUpdateBtn" class="btn btn-subtle btn-xs">检查更新</button>
+            </div>
+          </div>
+          <div class="update-settings-toggle-row">
+            <div class="switch-info">
+              <div class="update-sub-label">启动时自动静默检查更新</div>
+              <div class="switch-desc">默认关闭；开启后每次启动仅向 GitHub Releases 发起 1 次只读版本查询（自动继承 Windows 系统代理）。</div>
+            </div>
+            <label class="toggle">
+              <input id="setAutoCheckUpdates" type="checkbox" />
+              <span class="toggle-track"></span>
+            </label>
+          </div>
+        </div>
+
         <div class="form-row">
           <label>本地配置文件位置</label>
           <div class="input-group">
@@ -669,6 +696,65 @@
         <div class="modal-footer">
           <button type="button" class="btn btn-subtle" id="totpPopoutFloatBtn" data-tip="手动弹出锁定置顶小浮窗（不随切窗隐藏，适合对照其他软件查看）">弹出锁定置顶浮窗</button>
           <button type="button" class="btn btn-subtle" id="totpCloseBtn">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 软件更新弹窗 -->
+  <div id="updateModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <div>
+          <h2 id="updateModalTitle">软件更新</h2>
+          <p class="modal-subtitle" id="updateModalSubtitle">通过 GitHub Releases 检查与安全更新便携版（自动保留 data 目录）</p>
+        </div>
+        <button class="icon-close" id="updateCloseIconBtn" aria-label="关闭">×</button>
+      </div>
+
+      <div class="modal-body">
+        <div id="updateSummaryCard" class="update-summary-card">
+          <div class="update-version-row">
+            <span class="update-ver-pill" id="updateCurrentVerPill">当前 v--</span>
+            <span class="update-ver-arrow" id="updateVerArrow">→</span>
+            <span class="update-ver-pill accent hidden" id="updateLatestVerPill">最新 v--</span>
+            <span class="update-state-tag" id="updateStateTag">待检查</span>
+          </div>
+          <div class="update-meta-line" id="updateMetaLine"></div>
+        </div>
+
+        <div id="updateErrorBox" class="form-errors hidden"></div>
+
+        <div id="updateCapabilityNotice" class="update-notice-box hidden"></div>
+
+        <div id="updateNotesWrap" class="update-notes-wrap hidden">
+          <div class="update-section-label">更新说明</div>
+          <div id="updateNotesBox" class="update-notes-box"></div>
+        </div>
+
+        <div id="updateProgressBox" class="update-progress-box hidden">
+          <div class="update-progress-head">
+            <span id="updateProgressLabel">准备下载…</span>
+            <span id="updateProgressMeta" class="mono"></span>
+          </div>
+          <div class="update-progress-track">
+            <div id="updateProgressFill" class="update-progress-fill" style="width: 0%"></div>
+          </div>
+          <div id="updateVerifyBadge" class="update-verify-badge hidden"></div>
+        </div>
+
+        <div class="modal-footer update-modal-footer">
+          <div class="update-footer-left">
+            <button type="button" id="updateOpenGithubBtn" class="btn btn-ghost btn-sm">前往 GitHub</button>
+            <button type="button" id="updateIgnoreBtn" class="btn btn-ghost btn-sm hidden">忽略此版本</button>
+          </div>
+          <div class="update-footer-right">
+            <button type="button" id="updateRecheckBtn" class="btn btn-subtle">重新检查</button>
+            <button type="button" id="updateCancelDownloadBtn" class="btn btn-subtle hidden">取消下载</button>
+            <button type="button" id="updateDownloadBtn" class="btn btn-primary hidden">下载更新</button>
+            <button type="button" id="updateApplyBtn" class="btn btn-primary hidden">立即重启并更新</button>
+            <button type="button" id="updateCloseBtn" class="btn btn-subtle">关闭</button>
+          </div>
         </div>
       </div>
     </div>

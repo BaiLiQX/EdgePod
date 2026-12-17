@@ -99,7 +99,7 @@ def run_build() -> Path:
         f"1. 直接双击 {APP_NAME}.exe 即可运行，无需安装 Python 或其他运行库。\n"
         "2. 配置文件自动保存在本目录的 data\\profiles.json，拷贝整个文件夹到其他电脑即可保留配置。\n"
         "3. 各 Edge 隔离环境数据默认存放在 D:\\Edge-Profiles 下（可在软件内「设置」修改）。\n"
-        "4. 软件完全本地运行，不联网、不读取 Edge 内部数据。\n",
+        "4. 所有配置均纯本地存储，不收集统计、不读取 Edge 内部数据；仅在你主动检查/下载更新时访问 GitHub Releases。\n",
         encoding="utf-8",
     )
 

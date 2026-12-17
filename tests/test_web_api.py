@@ -92,6 +92,35 @@ class TestLauncherApi(unittest.TestCase):
         self.assertTrue(statuses["ok"])
         self.assertIsInstance(statuses["statuses"], dict)
 
+    def test_update_settings_and_ignore_version_persistence(self) -> None:
+        st = self.api.get_state()
+        self.assertFalse(st["settings"]["auto_check_updates"])
+        self.assertEqual(st["settings"]["ignored_update_version"], "")
+        self.assertIn("update", st)
+
+        ig = self.api.ignore_update_version("v1.2.9")
+        self.assertTrue(ig["ok"], ig)
+        self.assertEqual(ig["ignored_version"], "1.2.9")
+
+        # 保存设置时应支持修改 auto_check_updates 且保留已忽略版本
+        saved = self.api.save_settings(
+            {
+                "profiles_root": str(self.root_dir),
+                "edge_exe": "",
+                "auto_refresh_seconds": 3,
+                "theme": "dark",
+                "auto_check_updates": True,
+            }
+        )
+        self.assertTrue(saved["ok"], saved)
+        reloaded = ConfigStore(self.store.path).load()
+        self.assertTrue(reloaded.settings.auto_check_updates)
+        self.assertEqual(reloaded.settings.ignored_update_version, "1.2.9")
+
+        upd_st = self.api.get_update_status()
+        self.assertTrue(upd_st["ok"])
+        self.assertEqual(upd_st["ignored_version"], "1.2.9")
+
 
 if __name__ == "__main__":
     unittest.main()

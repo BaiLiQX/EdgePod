@@ -46,6 +46,12 @@ from .totp import (
     generate_totp,
     normalize_storage_mode,
 )
+from .updater import (
+    GITHUB_RELEASES_PAGE,
+    UpdateManager,
+    normalize_version_str,
+    open_release_url,
+)
 from .win_process import (
     ProfileRuntimeStatus,
     compute_docked_float_position,
@@ -123,7 +129,12 @@ def _set_windows_clipboard(text: str) -> None:
 class LauncherApi:
     """暴露给 WebView2 前端的桥接 API（内部状态全部使用下划线前缀，避免 pywebview 递归序列化）。"""
 
-    def __init__(self, store: ConfigStore | None = None) -> None:
+    def __init__(
+        self,
+        store: ConfigStore | None = None,
+        *,
+        updater: UpdateManager | None = None,
+    ) -> None:
         self._store = store or ConfigStore()
         self._lock = threading.RLock()
         self._window: Any = None
@@ -142,6 +153,7 @@ class LauncherApi:
         self._load_warning: str = ""
         self._config: AppConfig = self._load_initial_config()
         self._codex_login = CodexDeviceLoginManager()
+        self._updater = updater or UpdateManager()
         self._last_codex_quota: dict[str, Any] | None = None
         self._last_quota_query_mono: float = 0.0
         self._last_quota_query_iso: str = ""
@@ -158,6 +170,8 @@ class LauncherApi:
 
     def _cleanup(self) -> None:
         self._codex_login.cancel()
+        if self._updater.get_status().get("phase") != "applying":
+            self._updater.cancel_download()
         self._companion_stop_event.set()
         with self._lock:
             float_win = self._float_window
@@ -247,6 +261,7 @@ class LauncherApi:
             "settings": self._config.settings.to_dict(),
             "profiles": items,
             "load_warning": self._load_warning,
+            "update": self._updater.get_status(),
         }
 
     def _apply_codex_quota_locked(
@@ -712,6 +727,7 @@ class LauncherApi:
         totp_storage_mode = normalize_storage_mode(payload.get("totp_storage_mode") or "dpapi")
         migrate_existing_totp = bool(payload.get("migrate_existing_totp", False))
         has_auto_float = "auto_totp_float" in payload
+        has_auto_check_updates = "auto_check_updates" in payload
 
         errors: list[str] = []
         if not root or not os.path.isabs(root):
@@ -745,10 +761,16 @@ class LauncherApi:
         should_close_auto_float = False
         with self._lock:
             prev_active = self._config.settings.active_codex_profile_id
+            prev_ignored_update = self._config.settings.ignored_update_version
             auto_totp_float = (
                 bool(payload.get("auto_totp_float"))
                 if has_auto_float
                 else self._config.settings.auto_totp_float
+            )
+            auto_check_updates = (
+                bool(payload.get("auto_check_updates"))
+                if has_auto_check_updates
+                else self._config.settings.auto_check_updates
             )
             self._config.settings = AppSettings(
                 profiles_root=os.path.normpath(root),
@@ -761,6 +783,8 @@ class LauncherApi:
                 quota_refresh_on_focus=quota_on_focus,
                 totp_storage_mode=totp_storage_mode,
                 auto_totp_float=auto_totp_float,
+                auto_check_updates=auto_check_updates,
+                ignored_update_version=prev_ignored_update,
             )
             if auto_totp_float:
                 self._dismissed_edge_hwnds.clear()
@@ -1561,6 +1585,89 @@ class LauncherApi:
             return {"ok": True}
         except Exception:
             return {"ok": False}
+
+    # ---- 软件更新（GitHub Releases 检测、SHA-256 校验与便携版原地自更新） ----
+
+    def get_update_status(self) -> dict[str, Any]:
+        status = self._updater.get_status()
+        with self._lock:
+            status["ignored_version"] = self._config.settings.ignored_update_version
+        return status
+
+    def check_for_updates(self) -> dict[str, Any]:
+        res = self._updater.check()
+        with self._lock:
+            ignored = self._config.settings.ignored_update_version
+        if isinstance(res.get("status"), dict):
+            res["status"]["ignored_version"] = ignored
+        res["ignored_version"] = ignored
+        return res
+
+    def start_update_download(self) -> dict[str, Any]:
+        res = self._updater.start_download()
+        with self._lock:
+            ignored = self._config.settings.ignored_update_version
+        if isinstance(res.get("status"), dict):
+            res["status"]["ignored_version"] = ignored
+        return res
+
+    def cancel_update_download(self) -> dict[str, Any]:
+        res = self._updater.cancel_download()
+        with self._lock:
+            ignored = self._config.settings.ignored_update_version
+        if isinstance(res.get("status"), dict):
+            res["status"]["ignored_version"] = ignored
+        return res
+
+    def ignore_update_version(self, version: str = "") -> dict[str, Any]:
+        cleaned = normalize_version_str(version)
+        with self._lock:
+            self._config.settings.ignored_update_version = cleaned
+            try:
+                self._save_locked()
+            except Exception as exc:
+                return {"ok": False, "message": f"保存忽略版本设置失败：{exc}"}
+            state = self._serialize_state_locked(include_runtime=False)
+        msg = f"已忽略 v{cleaned} 更新提醒。" if cleaned else "已清除忽略版本记录。"
+        return {"ok": True, "ignored_version": cleaned, "message": msg, "state": state}
+
+    def open_release_page(self, url: str = "") -> dict[str, Any]:
+        target = (url or "").strip() or GITHUB_RELEASES_PAGE
+        try:
+            open_release_url(target)
+        except Exception as exc:
+            return {"ok": False, "message": f"无法打开下载页面：{exc}"}
+        return {"ok": True, "url": target, "message": "已在默认浏览器打开 GitHub Releases 页面。"}
+
+    def _schedule_graceful_app_exit(self, delay_sec: float = 0.35) -> None:
+        """延迟退出当前 EdgePod 进程（仅关闭主窗与 2FA 浮窗，绝不触碰隔离 Edge）。"""
+
+        def _exit_worker() -> None:
+            time.sleep(max(0.05, delay_sec))
+            self._cleanup()
+            win = self._window
+            if win is not None:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+            # 兜底确保进程按时退出，避免 WebView2 后台线程阻塞更新脚本替换
+            time.sleep(2.5)
+            os._exit(0)
+
+        threading.Thread(
+            target=_exit_worker,
+            daemon=True,
+            name="edgepod-update-exit",
+        ).start()
+
+    def apply_downloaded_update(self) -> dict[str, Any]:
+        res = self._updater.launch_staged_update()
+        if not res.get("ok"):
+            return res
+        if self._window is not None:
+            self._schedule_graceful_app_exit()
+        return res
 
 
 def _resolve_icon_path() -> str | None:

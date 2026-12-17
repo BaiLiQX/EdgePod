@@ -189,6 +189,8 @@ class AppSettings:
     quota_refresh_on_focus: bool = False  # 窗口重新聚焦冷却刷新（默认关闭，冷却 >= 15 分钟）
     totp_storage_mode: str = "dpapi"  # "dpapi" (本机加密) | "plain" (便携明文)
     auto_totp_float: bool = True  # 打开带 2FA 的隔离 Edge 时自动伴随浮窗，关闭 Edge 后自动消失
+    auto_check_updates: bool = False  # 启动时静默检查 GitHub Releases 更新（默认关闭）
+    ignored_update_version: str = ""  # 用户选择「忽略此版本」的版本号（不含前导 v）
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -202,6 +204,8 @@ class AppSettings:
             "quota_refresh_on_focus": bool(self.quota_refresh_on_focus),
             "totp_storage_mode": self.totp_storage_mode,
             "auto_totp_float": bool(self.auto_totp_float),
+            "auto_check_updates": bool(self.auto_check_updates),
+            "ignored_update_version": self.ignored_update_version,
         }
 
     @classmethod
@@ -232,6 +236,8 @@ class AppSettings:
         raw_totp_mode = str(data.get("totp_storage_mode") or "dpapi").strip().lower()
         totp_mode = raw_totp_mode if raw_totp_mode in ("dpapi", "plain") else "dpapi"
         auto_totp_float = bool(data.get("auto_totp_float", True))
+        auto_check_updates = bool(data.get("auto_check_updates", False))
+        ignored_update_version = str(data.get("ignored_update_version") or "").strip().lstrip("vV")
         return cls(
             profiles_root=root or DEFAULT_PROFILES_ROOT,
             edge_exe=edge_exe,
@@ -243,6 +249,8 @@ class AppSettings:
             quota_refresh_on_focus=q_focus,
             totp_storage_mode=totp_mode,
             auto_totp_float=auto_totp_float,
+            auto_check_updates=auto_check_updates,
+            ignored_update_version=ignored_update_version,
         )
 
 
