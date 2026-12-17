@@ -445,11 +445,33 @@ def _get_process_command_line(pid: int) -> str:
         kernel32.CloseHandle(handle)
 
 
+def get_process_session_id(pid: int) -> int | None:
+    """获取指定 PID 所属的 Windows 登录会话 ID（用于隔离多用户并发会话）。"""
+    if os.name != "nt" or not pid:  # pragma: no cover
+        return None
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
+        sid = wintypes.DWORD(0)
+        if kernel32.ProcessIdToSessionId(int(pid), ctypes.byref(sid)):
+            return int(sid.value)
+    except Exception:
+        pass
+    return None
+
+
+def get_current_session_id() -> int | None:
+    """获取当前 EdgePod 进程所属的 Windows 登录会话 ID。"""
+    return get_process_session_id(os.getpid())
+
+
 def enumerate_edge_processes() -> list[EdgeProcessInfo]:
-    """扫描当前运行的全部 msedge.exe 进程并提取其 --user-data-dir。"""
+    """扫描当前登录会话中运行的全部 msedge.exe 进程并提取其 --user-data-dir。"""
     if os.name != "nt":  # pragma: no cover
         return []
 
+    my_session = get_current_session_id()
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -473,6 +495,11 @@ def enumerate_edge_processes() -> list[EdgeProcessInfo]:
             exe_name = entry.szExeFile.lower()
             if exe_name == "msedge.exe":
                 pid = int(entry.th32ProcessID)
+                if my_session is not None:
+                    proc_sid = get_process_session_id(pid)
+                    if proc_sid is not None and proc_sid != my_session:
+                        ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+                        continue
                 cmdline = _get_process_command_line(pid)
                 if cmdline:
                     dir_key, is_main = extract_edge_cmdline_meta(cmdline)

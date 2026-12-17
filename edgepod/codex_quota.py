@@ -15,7 +15,15 @@ import time
 from typing import Any
 
 from . import __version__
-from .codex_integration import CREATE_NO_WINDOW, strip_ansi
+from .codex_integration import (
+    CREATE_NO_WINDOW,
+    build_codex_subprocess_argv,
+    build_codex_subprocess_env,
+    decode_process_bytes,
+    is_windows_batch_script,
+    strip_ansi,
+    terminate_codex_process,
+)
 from .models import QuotaSnapshot, QuotaWindow, utc_now_iso
 
 
@@ -113,25 +121,37 @@ def read_codex_subscription_expiry(auth_path: Path | None = None) -> tuple[str, 
 
 
 def query_codex_login_status(codex_exe: str, *, timeout: float = 6.0) -> tuple[bool, str]:
-    """调用官方 `codex login status` 获取登录状态文本。"""
+    """调用官方 `codex login status` 获取登录状态文本（智能 UTF-8/GBK 解码，CLI 异常抛错不污染状态栏）。"""
+    is_cmd = is_windows_batch_script(codex_exe)
     creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.run(
-        [codex_exe, "login", "status"],
+        build_codex_subprocess_argv(codex_exe, ["login", "status"]),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
+        env=build_codex_subprocess_env() if is_cmd else None,
         timeout=timeout,
         creationflags=creationflags,
     )
-    output = strip_ansi(proc.stdout or "").strip()
-    first_line = next((ln.strip() for ln in output.splitlines() if ln.strip()), "")
+    output = strip_ansi(decode_process_bytes(proc.stdout)).strip()
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip()]
+    non_warn = [ln for ln in lines if not ln.upper().startswith("WARNING:")]
+    primary_line = (non_warn[0] if non_warn else (lines[0] if lines else "")).strip()
     lower = output.lower()
+
     if proc.returncode == 0 and "not logged in" not in lower:
-        return True, first_line or "已登录 Codex"
-    return False, first_line or "当前未登录 Codex"
+        if "logged in using chatgpt" in lower:
+            return True, "已登录 ChatGPT"
+        if "logged in using api" in lower:
+            return True, "已登录 API Key"
+        return True, primary_line[:80] or "已登录 Codex"
+
+    if "not logged in" in lower:
+        return False, "当前未登录 Codex"
+
+    # 非 0 退出且不是「未登录」：属于 CLI 执行/环境错误，抛出清晰解码后的异常信息，绝不直接塞进左上角状态胶囊
+    err_detail = " ".join((non_warn or lines)[:2])[:180] or f"退出码 {proc.returncode}"
+    raise RuntimeError(f"codex CLI 执行失败：{err_detail}")
 
 
 def _parse_rate_limit_window(raw: Any, default_mins: int) -> QuotaWindow | None:
@@ -172,26 +192,25 @@ def _parse_rate_limit_window(raw: Any, default_mins: int) -> QuotaWindow | None:
 
 def query_codex_app_server(codex_exe: str, *, timeout: float = 8.0) -> dict[int, dict[str, Any]]:
     """通过官方 `codex app-server --stdio` JSON-RPC 查询账号与限额信息（始终 refreshToken=false）。"""
+    is_cmd = is_windows_batch_script(codex_exe)
     creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.Popen(
-        [codex_exe, "app-server", "--stdio"],
+        build_codex_subprocess_argv(codex_exe, ["app-server", "--stdio"]),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
+        stderr=subprocess.PIPE,
+        env=build_codex_subprocess_env() if is_cmd else None,
         creationflags=creationflags,
     )
 
     msg_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+    stderr_lines: list[str] = []
 
     def _reader() -> None:
         assert proc.stdout is not None
         try:
             for raw_line in proc.stdout:
-                line = raw_line.strip()
+                line = decode_process_bytes(raw_line).strip()
                 if not line:
                     continue
                 try:
@@ -203,8 +222,28 @@ def query_codex_app_server(codex_exe: str, *, timeout: float = 8.0) -> dict[int,
         finally:
             msg_queue.put(None)
 
+    def _stderr_reader() -> None:
+        if proc.stderr is None:
+            return
+        try:
+            for raw_err in proc.stderr:
+                txt = strip_ansi(decode_process_bytes(raw_err)).strip()
+                if txt:
+                    stderr_lines.append(txt)
+                    if len(stderr_lines) > 20:
+                        del stderr_lines[:-20]
+        except Exception:
+            pass
+        finally:
+            try:
+                proc.stderr.close()
+            except Exception:
+                pass
+
     reader_thread = threading.Thread(target=_reader, daemon=True)
+    stderr_thread = threading.Thread(target=_stderr_reader, daemon=True)
     reader_thread.start()
+    stderr_thread.start()
 
     responses: dict[int, dict[str, Any]] = {}
     try:
@@ -221,7 +260,7 @@ def query_codex_app_server(codex_exe: str, *, timeout: float = 8.0) -> dict[int,
             {"jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": {}},
         ]
         for req in requests:
-            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
         proc.stdin.flush()
 
         deadline = time.monotonic() + max(2.0, timeout)
@@ -247,15 +286,11 @@ def query_codex_app_server(codex_exe: str, *, timeout: float = 8.0) -> dict[int,
                     pipe.close()
                 except Exception:
                     pass
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+        terminate_codex_process(proc, is_cmd_wrapper=is_cmd)
+        stderr_thread.join(timeout=0.4)
+
+    if 2 not in responses and stderr_lines:
+        raise RuntimeError(" ".join(stderr_lines[-2:])[:180])
 
     return responses
 
@@ -378,6 +413,6 @@ def query_codex_active_status(codex_exe: str | None) -> CodexActiveQuotaResult:
             ok=False,
             mode="unavailable",
             logged_in=False,
-            status_text="查询 Codex 状态失败",
+            status_text="Codex CLI 异常",
             degraded_reason=str(exc),
         )

@@ -12,13 +12,19 @@ from unittest import mock
 
 from edgepod.codex_integration import (
     CodexDeviceLoginManager,
+    _find_bundled_msix_codex_exe,
+    _resolve_native_codex_from_npm_cmd,
+    build_codex_subprocess_argv,
+    decode_process_bytes,
     find_codex_cli,
     get_codex_desktop_status,
     parse_device_auth_output,
     strip_ansi,
 )
+from edgepod.codex_quota import query_codex_active_status, query_codex_login_status
 from edgepod.edge_args import CLEAN_PROFILE_FLAGS, build_edge_args
 from edgepod.models import Profile
+from edgepod.win_process import get_current_session_id
 
 
 class TestCodexIntegration(unittest.TestCase):
@@ -193,6 +199,93 @@ class TestCodexIntegration(unittest.TestCase):
                 launched_calls,
                 [("https://auth.openai.com/oauth/authorize?state=abc", True)],
             )
+
+    def test_decode_process_bytes_handles_utf8_and_gbk_without_mojibake(self) -> None:
+        msg = "'node' 不是内部或外部命令，也不是可运行的程序。"
+        self.assertEqual(decode_process_bytes(msg.encode("utf-8")), msg)
+        self.assertEqual(decode_process_bytes(msg.encode("gb18030")), msg)
+        self.assertNotIn("\ufffd", decode_process_bytes("拒绝访问。".encode("gbk")))
+
+    def test_find_codex_cli_filters_ps1_and_wraps_cmd_safely(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ps1 = Path(tmp) / "codex.ps1"
+            ps1.write_text("# ps1", encoding="utf-8")
+            cmd = Path(tmp) / "codex.cmd"
+            cmd.write_text("@echo off\r\n", encoding="utf-8")
+            exe = Path(tmp) / "codex.exe"
+            exe.write_bytes(b"")
+
+            # 手动配置 .ps1 在 Windows 上不被误判为可直接执行的二进制
+            if os.name == "nt":
+                with mock.patch("shutil.which", return_value=None), mock.patch.dict(
+                    os.environ, {"LOCALAPPDATA": tmp, "APPDATA": tmp}, clear=False
+                ):
+                    self.assertNotEqual(find_codex_cli(str(ps1)), os.path.normpath(str(ps1)))
+
+            self.assertEqual(find_codex_cli(str(exe)), os.path.normpath(str(exe)))
+            self.assertEqual(find_codex_cli(str(cmd)), os.path.normpath(str(cmd)))
+
+            if os.name == "nt":
+                argv_cmd = build_codex_subprocess_argv(str(cmd), ["app-server", "--stdio"])
+                self.assertEqual(argv_cmd[1:3], ["/d", "/c"])
+                self.assertEqual(argv_cmd[3], str(cmd))
+                argv_exe = build_codex_subprocess_argv(str(exe), ["app-server", "--stdio"])
+                self.assertEqual(argv_exe[0], str(exe))
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 环境下运行")
+    def test_gbk_cli_error_does_not_garble_status_badge_and_session_id_valid(self) -> None:
+        self.assertIsInstance(get_current_session_id(), int)
+        with tempfile.TemporaryDirectory() as tmp:
+            # 模拟一个失败并以 GBK 中文报错退出的 .cmd 垫片
+            bad_py = Path(tmp) / "gbk_fail.py"
+            bad_py.write_text(
+                "import sys\n"
+                "sys.stderr.buffer.write('拒绝访问：无法启动 codex。\\n'.encode('gbk'))\n"
+                "sys.exit(1)\n",
+                encoding="utf-8",
+            )
+            bad_cmd = Path(tmp) / "bad_codex.cmd"
+            bad_cmd.write_text(f'@"{sys.executable}" "{bad_py}" %*\r\n', encoding="utf-8")
+
+            with self.assertRaises(RuntimeError) as ctx:
+                query_codex_login_status(str(bad_cmd))
+            self.assertIn("拒绝访问", str(ctx.exception))
+            self.assertNotIn("\ufffd", str(ctx.exception))
+
+            res = query_codex_active_status(str(bad_cmd))
+            self.assertFalse(res.ok)
+            self.assertEqual(res.status_text, "Codex CLI 异常")
+            self.assertIn("拒绝访问", res.degraded_reason)
+            self.assertNotIn("\ufffd", res.degraded_reason)
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 环境下运行")
+    def test_resolve_native_codex_from_npm_and_msix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            npm_dir = Path(tmp) / "npm"
+            npm_dir.mkdir()
+            cmd = npm_dir / "codex.cmd"
+            cmd.write_text("@echo off\r\n", encoding="utf-8")
+            native = (
+                npm_dir
+                / "node_modules"
+                / "@openai"
+                / "codex-win32-x64"
+                / "vendor"
+                / "x86_64-pc-windows-msvc"
+                / "codex"
+                / "codex.exe"
+            )
+            native.parent.mkdir(parents=True, exist_ok=True)
+            native.write_bytes(b"\x00" * 1_100_000)
+
+            resolved = _resolve_native_codex_from_npm_cmd(str(cmd))
+            self.assertEqual(resolved, os.path.normpath(str(native)))
+
+        # 若本机装有 OpenAI.Codex 桌面端，应能探测到其内置的原生 resources\codex.exe
+        msix_exe = _find_bundled_msix_codex_exe()
+        if msix_exe is not None:
+            self.assertTrue(msix_exe.lower().endswith(r"\app\resources\codex.exe"))
+            self.assertTrue(os.path.isfile(msix_exe))
 
 
 if __name__ == "__main__":

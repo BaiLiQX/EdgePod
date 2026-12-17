@@ -25,6 +25,8 @@ from .win_process import (
     PROCESS_QUERY_LIMITED_INFORMATION,
     TH32CS_SNAPPROCESS,
     WM_CLOSE,
+    get_current_session_id,
+    get_process_session_id,
     launch_edge_profile,
 )
 
@@ -38,6 +40,7 @@ _DATE_LIKE_RE = re.compile(r"^(?:19|20)\d{2}-\d{2,4}$")
 
 _cached_aumid_lock = threading.Lock()
 _cached_aumid: str | None = None
+_cached_desktop_install_dir: str = ""
 
 
 @dataclass
@@ -64,6 +67,98 @@ class CodexDesktopStatus:
 def strip_ansi(text: str) -> str:
     """去除终端 ANSI 颜色与控制转义序列。"""
     return _ANSI_ESCAPE_RE.sub("", text or "")
+
+
+def decode_process_bytes(raw: bytes | str | None) -> str:
+    """智能解码子进程输出：优先严格 UTF-8，失败自动回退 Windows 本地代码页（GB18030/MBCS），避免中文乱码。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return raw
+    if not raw:
+        return ""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    for enc in ("gb18030", "mbcs"):
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def is_windows_batch_script(path: str) -> bool:
+    """判断路径是否为 Windows .cmd / .bat 批处理垫片。"""
+    return os.name == "nt" and (path or "").strip().lower().endswith((".cmd", ".bat"))
+
+
+def build_codex_subprocess_argv(codex_exe: str, args: list[str]) -> list[str]:
+    """构造安全的 codex 子进程参数（.cmd/.bat 显式走 cmd.exe /d /c 以屏蔽 AutoRun 干扰）。"""
+    if is_windows_batch_script(codex_exe):
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/d", "/c", codex_exe, *args]
+    return [codex_exe, *args]
+
+
+def build_codex_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """构造 codex 子进程环境变量；若当前 PATH 找不到 node，则自动补查常见 Node 安装目录。"""
+    env = dict(os.environ if base_env is None else base_env)
+    if os.name != "nt":
+        return env
+    if shutil.which("node", path=env.get("PATH")):
+        return env
+
+    extra_dirs: list[str] = []
+    program_files = env.get("ProgramFiles") or r"C:\Program Files"
+    local_app = env.get("LOCALAPPDATA") or ""
+    nvm_symlink = env.get("NVM_SYMLINK") or ""
+    home = str(Path.home())
+    candidates = [
+        Path(nvm_symlink) if nvm_symlink else None,
+        Path(program_files) / "nodejs",
+        Path(local_app) / "Volta" / "bin" if local_app else None,
+        Path(local_app) / "mise" / "shims" if local_app else None,
+        Path(local_app) / "fnm_multishells" if local_app else None,
+        Path(home) / "scoop" / "shims",
+    ]
+    for cand in candidates:
+        if cand is not None and (cand / "node.exe").is_file():
+            extra_dirs.append(str(cand))
+
+    if extra_dirs:
+        cur_path = env.get("PATH", "")
+        env["PATH"] = ";".join(extra_dirs + ([cur_path] if cur_path else []))
+    return env
+
+
+def terminate_codex_process(proc: subprocess.Popen[Any] | None, *, is_cmd_wrapper: bool = False) -> None:
+    """安全结束 EdgePod 自身启动的 codex CLI 子进程（.cmd 垫片连同子进程树一并清理，防残留占端口 1455）。"""
+    if proc is None or proc.poll() is not None:
+        return
+    if is_cmd_wrapper and os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            proc.wait(timeout=2)
+            return
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 def parse_device_auth_output(raw_text: str) -> tuple[str, str]:
@@ -110,29 +205,114 @@ def parse_device_auth_output(raw_text: str) -> tuple[str, str]:
     return verification_url, user_code
 
 
+def _is_runnable_codex_path(path: str) -> bool:
+    if not path or not os.path.isfile(path):
+        return False
+    if os.name == "nt":
+        ext = os.path.splitext(path)[1].lower()
+        # Windows 上排除 .ps1 与无扩展名 Unix shell 脚本（CreateProcessW 无法直接执行，会报 WinError 193）
+        return ext in (".exe", ".cmd", ".bat", ".com")
+    return True
+
+
+def _resolve_native_codex_from_npm_cmd(cmd_path: str) -> str | None:
+    """尝试从 npm 安装的 codex.cmd 旁边的 node_modules 中直接定位原生 codex.exe（彻底绕开 node.exe 依赖）。"""
+    if os.name != "nt" or not cmd_path:
+        return None
+    base_dir = Path(cmd_path).resolve().parent
+    nm_openai = base_dir / "node_modules" / "@openai"
+    if not nm_openai.is_dir():
+        return None
+    arch_pairs = (
+        ("win32-x64", "x86_64-pc-windows-msvc"),
+        ("win32-arm64", "aarch64-pc-windows-msvc"),
+    )
+    candidates: list[Path] = []
+    for pkg_suffix, triple in arch_pairs:
+        candidates.extend(
+            [
+                nm_openai / "codex" / "vendor" / triple / "codex" / "codex.exe",
+                nm_openai / f"codex-{pkg_suffix}" / "vendor" / triple / "codex" / "codex.exe",
+                nm_openai / "codex" / "node_modules" / "@openai" / f"codex-{pkg_suffix}" / "vendor" / triple / "codex" / "codex.exe",
+            ]
+        )
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 1_000_000:
+                return os.path.normpath(str(cand))
+        except OSError:
+            continue
+    return None
+
+
+def _find_bundled_msix_codex_exe() -> str | None:
+    """从已安装的 OpenAI.Codex 桌面端 MSIX 包中定位内置原生 resources\\codex.exe（零 Node 依赖）。"""
+    if os.name != "nt":
+        return None
+    discover_codex_desktop_aumid()
+    with _cached_aumid_lock:
+        install_dir = _cached_desktop_install_dir
+    if not install_dir:
+        return None
+    cand = Path(install_dir) / "app" / "resources" / "codex.exe"
+    try:
+        if cand.is_file() and cand.stat().st_size > 1_000_000:
+            return os.path.normpath(str(cand))
+    except OSError:
+        pass
+    return None
+
+
 def find_codex_cli(configured_path: str = "") -> str | None:
-    """查找本机 codex CLI 可执行文件；优先使用用户手动配置的有效路径。"""
+    """查找本机 codex CLI 可执行文件；优先手动路径与原生 .exe（含 Codex 桌面端与 npm 内置原生二进制），避免依赖 node.exe。"""
     manual = (configured_path or "").strip().strip('"')
-    if manual and os.path.isfile(manual):
+    if manual and _is_runnable_codex_path(manual):
         return os.path.normpath(manual)
 
-    for cmd_name in ("codex", "codex.exe", "codex.cmd"):
-        found = shutil.which(cmd_name)
-        if found and os.path.isfile(found):
-            return os.path.normpath(found)
+    # 1. 优先 PATH 中的原生 codex.exe
+    found_exe = shutil.which("codex.exe")
+    if found_exe and _is_runnable_codex_path(found_exe):
+        return os.path.normpath(found_exe)
 
-    candidates: list[Path] = []
+    # 2. 常见原生 .exe 安装路径（先于 npm 的 .cmd 垫片）
+    exe_candidates: list[Path] = []
     local_app = os.environ.get("LOCALAPPDATA")
     if local_app:
-        candidates.append(Path(local_app) / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe")
+        exe_candidates.append(Path(local_app) / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe")
+        exe_candidates.append(Path(local_app) / "Microsoft" / "WindowsApps" / "codex.exe")
+    exe_candidates.append(Path.home() / ".cargo" / "bin" / "codex.exe")
+    for path in exe_candidates:
+        if _is_runnable_codex_path(str(path)):
+            return os.path.normpath(str(path))
+
+    # 3. 检查已安装的 OpenAI.Codex 桌面端内置原生 resources\codex.exe（无需 node，跨用户稳定）
+    msix_codex = _find_bundled_msix_codex_exe()
+    if msix_codex:
+        return msix_codex
+
+    # 4. 探测 PATH / npm 中的 codex.cmd，并优先解出其 node_modules 内的原生 codex.exe
+    cmd_candidates: list[str] = []
+    for cmd_name in ("codex.cmd", "codex"):
+        found = shutil.which(cmd_name)
+        if found and _is_runnable_codex_path(found):
+            cmd_candidates.append(os.path.normpath(found))
     app_data = os.environ.get("APPDATA")
     if app_data:
-        candidates.append(Path(app_data) / "npm" / "codex.cmd")
-    candidates.append(Path.home() / ".cargo" / "bin" / "codex.exe")
+        npm_cmd = Path(app_data) / "npm" / "codex.cmd"
+        if _is_runnable_codex_path(str(npm_cmd)):
+            norm_npm = os.path.normpath(str(npm_cmd))
+            if norm_npm not in cmd_candidates:
+                cmd_candidates.append(norm_npm)
 
-    for path in candidates:
-        if path.is_file():
-            return os.path.normpath(str(path))
+    for cand in cmd_candidates:
+        if cand.lower().endswith(".exe"):
+            return cand
+        native = _resolve_native_codex_from_npm_cmd(cand)
+        if native:
+            return native
+
+    if cmd_candidates:
+        return cmd_candidates[0]
 
     return None
 
@@ -202,8 +382,8 @@ def _find_visible_top_level_windows(pids: set[int]) -> dict[int, list[int]]:
 
 
 def discover_codex_desktop_aumid(*, force_refresh: bool = False) -> str:
-    """探测已安装的 OpenAI.Codex MSIX 桌面端 AUMID（如 OpenAI.Codex_xxx!App）。"""
-    global _cached_aumid
+    """探测已安装的 OpenAI.Codex MSIX 桌面端 AUMID 与安装目录（如 OpenAI.Codex_xxx!App）。"""
+    global _cached_aumid, _cached_desktop_install_dir
     with _cached_aumid_lock:
         if _cached_aumid is not None and not force_refresh:
             return _cached_aumid
@@ -212,6 +392,7 @@ def discover_codex_desktop_aumid(*, force_refresh: bool = False) -> str:
         return ""
 
     aumid = ""
+    install_dir = ""
     try:
         proc = subprocess.run(
             [
@@ -220,22 +401,25 @@ def discover_codex_desktop_aumid(*, force_refresh: bool = False) -> str:
                 "-NonInteractive",
                 "-Command",
                 "$p = Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Select-Object -First 1; "
-                "if ($p) { Write-Output ($p.PackageFamilyName + '!App') }",
+                "if ($p) { Write-Output ($p.PackageFamilyName + '!App'); Write-Output $p.InstallLocation }",
             ],
             capture_output=True,
-            text=True,
             timeout=8,
             creationflags=CREATE_NO_WINDOW,
         )
         if proc.returncode == 0:
-            candidate = (proc.stdout or "").strip().splitlines()
-            if candidate and candidate[0].strip():
-                aumid = candidate[0].strip()
+            lines = [ln.strip() for ln in decode_process_bytes(proc.stdout).splitlines() if ln.strip()]
+            if len(lines) >= 1:
+                aumid = lines[0]
+            if len(lines) >= 2:
+                install_dir = lines[1]
     except Exception:
         aumid = ""
+        install_dir = ""
 
     with _cached_aumid_lock:
         _cached_aumid = aumid
+        _cached_desktop_install_dir = install_dir
     return aumid
 
 
@@ -259,6 +443,7 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
     if snapshot == INVALID_HANDLE_VALUE:
         return CodexDesktopStatus(installed=bool(aumid), aumid=aumid)
 
+    my_session = get_current_session_id()
     app_pids: list[int] = []
     try:
         entry = PROCESSENTRY32W()
@@ -269,6 +454,11 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
             # OpenAI.Codex 桌面端主程序为 app\ChatGPT.exe（兼容未来更名为 Codex.exe）
             if exe_name in ("chatgpt.exe", "codex.exe"):
                 pid = int(entry.th32ProcessID)
+                if my_session is not None:
+                    proc_sid = get_process_session_id(pid)
+                    if proc_sid is not None and proc_sid != my_session:
+                        ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+                        continue
                 img_path = _query_process_image_path(pid).lower()
                 if "\\openai.codex_" in img_path and (
                     img_path.endswith("\\chatgpt.exe") or img_path.endswith("\\codex.exe")
@@ -410,7 +600,8 @@ class CodexLoginSession:
     message: str = "正在向 Codex 请求官方授权链接…"
     output_lines: list[str] = field(default_factory=list)
     exit_code: int | None = None
-    _proc: subprocess.Popen[str] | None = field(default=None, repr=False)
+    _proc: subprocess.Popen[bytes] | None = field(default=None, repr=False)
+    _is_cmd_wrapper: bool = field(default=False, repr=False)
     _profile: Profile | None = field(default=None, repr=False)
     _edge_exe: str = field(default="", repr=False)
 
@@ -481,17 +672,15 @@ class CodexDeviceLoginManager:
             _edge_exe=edge_exe,
         )
 
+        is_cmd = is_windows_batch_script(codex_exe)
         creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             proc = subprocess.Popen(
-                [codex_exe, "app-server", "--stdio"],
+                build_codex_subprocess_argv(codex_exe, ["app-server", "--stdio"]),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
+                stderr=subprocess.PIPE,
+                env=build_codex_subprocess_env() if is_cmd else None,
                 creationflags=creationflags,
             )
         except Exception as exc:
@@ -502,6 +691,7 @@ class CodexDeviceLoginManager:
             return {"ok": False, "session": session.to_dict()}
 
         session._proc = proc
+        session._is_cmd_wrapper = is_cmd
         with self._lock:
             self._session = session
 
@@ -518,6 +708,29 @@ class CodexDeviceLoginManager:
         proc = session._proc
         if proc is None or proc.stdin is None or proc.stdout is None:
             return
+
+        stderr_lines: list[str] = []
+
+        def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            try:
+                for raw_err in proc.stderr:
+                    txt = strip_ansi(decode_process_bytes(raw_err)).strip()
+                    if txt:
+                        stderr_lines.append(txt)
+                        if len(stderr_lines) > 30:
+                            del stderr_lines[:-30]
+            except Exception:
+                pass
+            finally:
+                try:
+                    proc.stderr.close()
+                except Exception:
+                    pass
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
 
         try:
             init_requests = [
@@ -536,11 +749,11 @@ class CodexDeviceLoginManager:
                 },
             ]
             for req in init_requests:
-                proc.stdin.write(json.dumps(req) + "\n")
+                proc.stdin.write((json.dumps(req) + "\n").encode("utf-8"))
             proc.stdin.flush()
 
             for raw_line in proc.stdout:
-                line = raw_line.strip()
+                line = decode_process_bytes(raw_line).strip()
                 if not line:
                     continue
                 with self._lock:
@@ -632,14 +845,23 @@ class CodexDeviceLoginManager:
                             session.message = f"Codex 浏览器 OAuth 登录未完成：{err_text}"
                     break
 
+            stderr_thread.join(timeout=0.5)
             with self._lock:
                 if session.status in ("starting", "awaiting_auth"):
                     session.status = "failed"
-                    session.message = "Codex 登录服务意外退出，未能完成 OAuth 回调，请重试或切换设备码模式。"
+                    if stderr_lines:
+                        session.output_lines.extend(stderr_lines[-10:])
+                        tail = " ".join(stderr_lines[-2:])[:180]
+                        session.message = f"Codex 登录服务意外退出：{tail}（可在设置中指定原生 codex.exe 或切换设备码模式）"
+                    else:
+                        session.message = "Codex 登录服务意外退出，未能完成 OAuth 回调，请重试或切换设备码模式。"
         except Exception as exc:
+            stderr_thread.join(timeout=0.3)
             with self._lock:
                 if session.status != "cancelled":
                     session.status = "failed"
+                    if stderr_lines:
+                        session.output_lines.extend(stderr_lines[-10:])
                     session.message = f"浏览器 OAuth 登录异常：{exc}"
         finally:
             for pipe in (proc.stdin, proc.stdout):
@@ -648,15 +870,7 @@ class CodexDeviceLoginManager:
                         pipe.close()
                     except Exception:
                         pass
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+            terminate_codex_process(proc, is_cmd_wrapper=session._is_cmd_wrapper)
 
     def _start_device_code(
         self,
@@ -676,22 +890,19 @@ class CodexDeviceLoginManager:
             _edge_exe=edge_exe,
         )
 
-        env = os.environ.copy()
+        env = build_codex_subprocess_env()
         env["NO_COLOR"] = "1"
         env["CLICOLOR"] = "0"
         env["TERM"] = "dumb"
 
+        is_cmd = is_windows_batch_script(codex_exe)
         creationflags = CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             proc = subprocess.Popen(
-                [codex_exe, "login", "--device-auth"],
+                build_codex_subprocess_argv(codex_exe, ["login", "--device-auth"]),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
                 env=env,
                 creationflags=creationflags,
             )
@@ -703,6 +914,7 @@ class CodexDeviceLoginManager:
             return {"ok": False, "session": session.to_dict()}
 
         session._proc = proc
+        session._is_cmd_wrapper = is_cmd
         with self._lock:
             self._session = session
 
@@ -727,7 +939,7 @@ class CodexDeviceLoginManager:
         accumulated: list[str] = []
         try:
             for raw_line in proc.stdout:
-                cleaned = strip_ansi(raw_line).rstrip("\r\n")
+                cleaned = strip_ansi(decode_process_bytes(raw_line)).rstrip("\r\n")
                 accumulated.append(cleaned)
                 with self._lock:
                     if cleaned.strip():
@@ -857,6 +1069,7 @@ class CodexDeviceLoginManager:
             if session is None:
                 return {"ok": True, "message": "没有进行中的登录会话。"}
             proc = session._proc
+            is_cmd = session._is_cmd_wrapper
             method = session.method
             login_id = session.login_id
             if session.status in ("starting", "awaiting_auth"):
@@ -867,26 +1080,21 @@ class CodexDeviceLoginManager:
             if method == "browser" and login_id and proc.stdin is not None:
                 try:
                     proc.stdin.write(
-                        json.dumps(
-                            {
-                                "jsonrpc": "2.0",
-                                "id": 3,
-                                "method": "account/login/cancel",
-                                "params": {"loginId": login_id},
-                            }
-                        )
-                        + "\n"
+                        (
+                            json.dumps(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": 3,
+                                    "method": "account/login/cancel",
+                                    "params": {"loginId": login_id},
+                                }
+                            )
+                            + "\n"
+                        ).encode("utf-8")
                     )
                     proc.stdin.flush()
                     time.sleep(0.1)
                 except Exception:
                     pass
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
+            terminate_codex_process(proc, is_cmd_wrapper=is_cmd)
         return {"ok": True, "message": "已取消 Codex 登录。"}
