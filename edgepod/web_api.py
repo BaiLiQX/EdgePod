@@ -1600,12 +1600,12 @@ def run_webview_app(store: ConfigStore | None = None, *, debug: bool = False) ->
         title="EdgePod",
         url=str(web_index),
         js_api=api,
-        width=1140,
-        height=720,
-        min_size=(920, 600),
+        width=1120,
+        height=640,
+        min_size=(920, 540),
         resizable=True,
         text_select=True,
-        background_color="#F3F6FA",
+        background_color="#EDF1F7",
     )
     api._attach_window(window)
     window.events.closed += api._cleanup

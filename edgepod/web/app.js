@@ -32,26 +32,20 @@
     totpTimer: null,
     totpLastCode: "",
     totpLastNextCode: "",
+    openMenuProfileId: "",
   };
 
   const els = {
-    versionPill: document.getElementById("versionPill"),
-    rootPathText: document.getElementById("rootPathText"),
-    edgeStatusText: document.getElementById("edgeStatusText"),
     bannerWarning: document.getElementById("bannerWarning"),
     searchInput: document.getElementById("searchInput"),
     clearSearchBtn: document.getElementById("clearSearchBtn"),
-    refreshBtn: document.getElementById("refreshBtn"),
-    themeBtn: document.getElementById("themeBtn"),
-    totpQuickBtn: document.getElementById("totpQuickBtn"),
-    totpFloatBtn: document.getElementById("totpFloatBtn"),
     settingsBtn: document.getElementById("settingsBtn"),
     addBtn: document.getElementById("addBtn"),
     emptyAddBtn: document.getElementById("emptyAddBtn"),
     filterPills: document.getElementById("filterPills"),
+    proxyFilterPill: document.getElementById("proxyFilterPill"),
     countAll: document.getElementById("countAll"),
     countRunning: document.getElementById("countRunning"),
-    countApp: document.getElementById("countApp"),
     countProxy: document.getElementById("countProxy"),
     viewCardsBtn: document.getElementById("viewCardsBtn"),
     viewListBtn: document.getElementById("viewListBtn"),
@@ -59,7 +53,7 @@
     emptyState: document.getElementById("emptyState"),
     emptyTitle: document.getElementById("emptyTitle"),
     emptyDesc: document.getElementById("emptyDesc"),
-    statusText: document.getElementById("statusText"),
+    cardActionMenu: document.getElementById("cardActionMenu"),
     toastStack: document.getElementById("toastStack"),
     floatingTooltip: document.getElementById("floatingTooltip"),
 
@@ -70,6 +64,8 @@
     fieldId: document.getElementById("fieldId"),
     fieldName: document.getElementById("fieldName"),
     fieldUrl: document.getElementById("fieldUrl"),
+    advancedOptionsGroup: document.getElementById("advancedOptionsGroup"),
+    advancedSummaryBadge: document.getElementById("advancedSummaryBadge"),
     fieldAppMode: document.getElementById("fieldAppMode"),
     fieldAllowMsSync: document.getElementById("fieldAllowMsSync"),
     fieldDisableExtensions: document.getElementById("fieldDisableExtensions"),
@@ -108,6 +104,8 @@
 
     // 设置弹窗
     settingsModal: document.getElementById("settingsModal"),
+    settingsVersionSubtitle: document.getElementById("settingsVersionSubtitle"),
+    openTotpToolFromSettingsBtn: document.getElementById("openTotpToolFromSettingsBtn"),
     settingsForm: document.getElementById("settingsForm"),
     setRootDir: document.getElementById("setRootDir"),
     setEdgeExe: document.getElementById("setEdgeExe"),
@@ -245,8 +243,8 @@
     }, duration);
   }
 
-  function setStatus(message) {
-    els.statusText.textContent = message;
+  function setStatus(_message) {
+    // 底部状态栏已移除，所有即时反馈通过 Toast 呈现
   }
 
   // ---- 主题管理 ----
@@ -256,26 +254,12 @@
     const pref = themePref || "system";
     const resolved = pref === "system" ? (systemDarkMedia.matches ? "dark" : "light") : pref;
     document.documentElement.setAttribute("data-theme", resolved);
-
-    const labels = { system: "跟随系统", light: "浅色", dark: "深色" };
-    els.themeBtn.setAttribute("data-tip", `当前主题：${labels[pref] || "跟随系统"}（点击切换）`);
   }
 
   systemDarkMedia.addEventListener("change", () => {
     const pref = state.data?.settings?.theme || "system";
     if (pref === "system") applyTheme("system");
   });
-
-  async function cycleTheme() {
-    const current = state.data?.settings?.theme || "system";
-    const order = ["system", "light", "dark"];
-    const next = order[(order.indexOf(current) + 1) % order.length];
-    if (state.data?.settings) state.data.settings.theme = next;
-    applyTheme(next);
-    const names = { system: "跟随系统", light: "浅色模式", dark: "深色模式" };
-    showToast(`已切换为${names[next]}`, "info", 1800);
-    await api().set_theme(next);
-  }
 
   // ---- 数据加载与渲染 ----
   async function loadFullState() {
@@ -593,9 +577,7 @@
     }
 
     const updatedAgo = formatRelativeAgo(q?.snapshot?.updated_at || d.last_quota_query_at);
-    const refreshPolicy = Number(d.settings?.quota_refresh_minutes || 0);
-    const policyTag = refreshPolicy > 0 ? ` · 每 ${refreshPolicy}m 定时` : " · 手动/事件触发";
-    els.dashUpdatedText.textContent = updatedAgo ? `更新于 ${updatedAgo}${policyTag}` : policyTag.slice(3);
+    els.dashUpdatedText.textContent = updatedAgo ? `更新于 ${updatedAgo}` : "";
 
     // 订阅到期徽标（优先采用绑定卡片的日期，允许手动覆盖；未绑定时回退到当前登录 JWT 解码日期）
     const activeExpiryDate = matchedProf?.subscription_expires_at || q?.subscription_expires_date || "";
@@ -702,7 +684,6 @@
   async function refreshStatuses(manual = false) {
     if (!api() || state.refreshInFlight || !state.data) return;
     state.refreshInFlight = true;
-    if (manual) els.refreshBtn.classList.add("spinning");
     try {
       const res = await api().refresh_statuses();
       if (res && res.ok && res.statuses && state.data) {
@@ -719,29 +700,17 @@
         renderCountsAndList();
         if (manual) {
           const running = state.data.profiles.filter((p) => p.runtime?.running).length;
-          setStatus(`状态已刷新：当前 ${running} 个配置运行中`);
           showToast(`状态已刷新（${running} 个运行中）`, "info", 1800);
         }
       }
     } finally {
       state.refreshInFlight = false;
-      els.refreshBtn.classList.remove("spinning");
     }
   }
 
   function renderAll() {
     if (!state.data) return;
     const d = state.data;
-    els.versionPill.textContent = `v${d.version}`;
-    els.rootPathText.textContent = d.settings.profiles_root;
-
-    if (d.edge_exe) {
-      els.edgeStatusText.textContent = "Edge 已就绪";
-      els.edgeStatusText.style.color = "";
-    } else {
-      els.edgeStatusText.textContent = "未检测到 Edge（请前往设置指定）";
-      els.edgeStatusText.style.color = "var(--danger)";
-    }
 
     const warnings = [];
     if (d.load_warning) warnings.push(d.load_warning);
@@ -754,21 +723,9 @@
     }
 
     updateViewButtons();
-    updateFloatToggleBtn();
     renderCodexDashboard();
     renderCodexDesktopBar();
     renderCountsAndList();
-  }
-
-  function updateFloatToggleBtn() {
-    const enabled = state.data?.settings?.auto_totp_float !== false;
-    els.totpFloatBtn.classList.toggle("btn-float-on", enabled);
-    els.totpFloatBtn.setAttribute(
-      "data-tip",
-      enabled
-        ? "隔离 Edge 自动伴随 2FA 浮窗：已开启（打开带 2FA 的隔离 Edge 自动浮现，关闭 Edge 自动消失 · 点击关闭）"
-        : "隔离 Edge 自动伴随 2FA 浮窗：已关闭（点击开启）"
-    );
   }
 
   function renderCodexDesktopBar() {
@@ -803,7 +760,6 @@
     const kw = state.search.trim().toLowerCase();
     return profiles.filter((p) => {
       if (state.filter === "running" && !p.runtime?.running) return false;
-      if (state.filter === "app" && !p.app_mode) return false;
       if (state.filter === "proxy" && !p.proxy) return false;
       if (kw) {
         const blob = `${p.name}\n${p.notes}\n${p.startup_url}\n${p.proxy}\n${p.data_dir}`.toLowerCase();
@@ -815,10 +771,11 @@
 
   function statusBadgeHtml(rt) {
     if (rt?.running && rt.window_count > 0) {
-      return `<span class="status-badge running"><span class="status-dot"></span>${escapeHtml(rt.label)}</span>`;
+      const label = rt.window_count > 1 ? `运行中 · ${rt.window_count}` : "运行中";
+      return `<span class="status-badge running"><span class="status-dot"></span>${label}</span>`;
     }
     if (rt?.running) {
-      return `<span class="status-badge background"><span class="status-dot"></span>${escapeHtml(rt.label)}</span>`;
+      return `<span class="status-badge background"><span class="status-dot"></span>后台运行</span>`;
     }
     return `<span class="status-badge stopped"><span class="status-dot"></span>未运行</span>`;
   }
@@ -829,11 +786,13 @@
     const rem = hasPct ? Math.max(0, Math.min(100, Math.round(100 - win.used_percent))) : null;
     const rst = formatResetDisplay(win);
     const barCls = rem !== null ? remainingLevelClass(rem) : "";
-    const pctText = rem !== null ? `剩余 ${rem}%` : "未记录百分比";
+    const pctHtml = rem !== null
+      ? `<span class="quota-row-pct ${barCls}">${rem}%</span>`
+      : `<span class="quota-row-pct">--</span>`;
     return `
       <div class="quota-row">
         <div class="quota-row-top">
-          <span class="quota-row-label">${label} · ${pctText}</span>
+          <span class="quota-row-label">${label} ${pctHtml}</span>
           <span class="quota-row-reset ${rst.expired ? "expired" : ""}" title="${escapeHtml(rst.text)}">${escapeHtml(rst.text || "")}</span>
         </div>
         ${rem !== null ? `<div class="quota-bar-track"><div class="quota-bar-fill ${barCls}" style="width:${rem}%"></div></div>` : ""}
@@ -843,24 +802,13 @@
 
   function renderQuotaPanel(p) {
     const snap = p.quota_snapshot;
-    if (!snap || (!snap.primary && !snap.secondary && !snap.plan_type)) return "";
-    const srcMap = { "app-server": "CLI 查询", clipboard: "剪贴板导入", "login-status": "仅状态" };
-    const srcLabel = srcMap[snap.source] || "本地快照";
+    if (!snap || (!snap.primary && !snap.secondary)) return "";
     const ago = formatRelativeAgo(snap.updated_at);
-    const planTag = snap.plan_type
-      ? `<span class="quota-plan-tag">${escapeHtml(snap.plan_type)}</span>`
-      : "";
     return `
       <div class="quota-panel">
-        <div class="quota-panel-head">
-          <div class="quota-panel-head-left">
-            ${planTag}
-            <span>${escapeHtml(srcLabel)}</span>
-          </div>
-          <span>${escapeHtml(ago ? `更新于 ${ago}` : "")}</span>
-        </div>
-        ${renderQuotaRow("5h 额度", snap.primary)}
-        ${renderQuotaRow("周额度", snap.secondary)}
+        ${ago ? `<div class="quota-panel-head"><span>更新于 ${escapeHtml(ago)}</span></div>` : ""}
+        ${renderQuotaRow("5h", snap.primary)}
+        ${renderQuotaRow("周", snap.secondary)}
       </div>
     `;
   }
@@ -882,24 +830,51 @@
     return pills.join("");
   }
 
+  function renderCardRightIcons(p) {
+    const id = p.id;
+    const totpBtn = p.has_totp
+      ? `<button class="btn btn-ghost btn-icon-sm ${p.totp_readable ? "btn-totp-ready" : "btn-totp-warn"}" data-action="totp" data-id="${id}" data-tip="${
+          p.totp_readable
+            ? `查看 2FA 验证码（${p.totp_storage === "plain" ? "便携明文" : "DPAPI 本机加密"}）`
+            : "2FA 密钥无法在本机解密，点击查看或编辑重填"
+        }">
+           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+             <circle cx="7.2" cy="10" r="3.4" />
+             <path d="M10.6 10h6.6M14.6 10v2.6M17.2 10v2.2" stroke-linecap="round" stroke-linejoin="round" />
+           </svg>
+         </button>`
+      : "";
+    const moreBtn = `
+      <button class="btn btn-ghost btn-icon-sm" data-action="card-menu" data-id="${id}" data-tip="更多操作（编辑、目录、快捷方式、删除）">
+        <svg class="icon-sm" viewBox="0 0 20 20" fill="currentColor">
+          <circle cx="4.5" cy="10" r="1.45" />
+          <circle cx="10" cy="10" r="1.45" />
+          <circle cx="15.5" cy="10" r="1.45" />
+        </svg>
+      </button>
+    `;
+    return `${totpBtn}${moreBtn}`;
+  }
+
   function renderProfileCard(p) {
     const rt = p.runtime || {};
     const running = Boolean(rt.running);
     const activeCodex = Boolean(p.is_active_codex);
-    const activePill = activeCodex ? `<span class="active-codex-pill">⚡ 当前 Codex 生效</span>` : "";
-    const modeTag = p.app_mode
-      ? `<span class="tag tag-accent">--app 应用模式</span>`
-      : `<span class="tag">常规窗口</span>`;
-    const syncTag = p.allow_ms_sync ? `<span class="tag">微软联动同步</span>` : "";
-    const noExtTag = p.disable_extensions ? `<span class="tag">禁用扩展</span>` : "";
-    const subExpiryTag = renderSubExpiryTag(p.subscription_expires_at, p.subscription_expires_source);
-    const proxyTag = p.proxy
-      ? `<span class="tag tag-proxy" title="${escapeHtml(p.proxy)}">代理: ${escapeHtml(p.proxy)}</span>`
+    const planBadge = p.quota_snapshot?.plan_type
+      ? `<span class="quota-plan-tag">${escapeHtml(p.quota_snapshot.plan_type)}</span>`
       : "";
-    const dirBadge = rt.dir_exists ? "" : `<span class="tag">待创建目录</span>`;
+
+    const tagParts = [];
+    if (activeCodex) tagParts.push(`<span class="active-codex-pill">⚡ 当前 Codex</span>`);
+    const subExpiryTag = renderSubExpiryTag(p.subscription_expires_at, p.subscription_expires_source);
+    if (subExpiryTag) tagParts.push(subExpiryTag);
+    if (p.app_mode) tagParts.push(`<span class="tag tag-accent">--app</span>`);
+    if (p.proxy) tagParts.push(`<span class="tag tag-proxy" title="${escapeHtml(p.proxy)}">代理</span>`);
+    if (p.allow_ms_sync) tagParts.push(`<span class="tag">微软同步</span>`);
+    if (p.disable_extensions) tagParts.push(`<span class="tag">禁扩展</span>`);
 
     const closeBtn = running
-      ? `<button class="btn btn-warn-soft btn-sm" data-action="close" data-id="${p.id}" title="发送 WM_CLOSE 正常关闭窗口，不强杀">正常关闭</button>`
+      ? `<button class="btn btn-warn-soft btn-sm" data-action="close" data-id="${p.id}" data-tip="通过 WM_CLOSE 正常关闭窗口（不强杀）">关闭</button>`
       : "";
 
     if (state.viewMode === "list") {
@@ -910,27 +885,18 @@
             <div class="list-info">
               <div class="list-top">
                 <span class="card-title">${escapeHtml(p.name)}</span>
-                ${activePill}
-                ${modeTag}
-                ${subExpiryTag}
-                ${syncTag}
-                ${noExtTag}
+                ${planBadge}
+                ${tagParts.join("")}
                 ${renderListQuotaPills(p)}
-                ${proxyTag}
-                ${dirBadge}
               </div>
-              <div class="list-sub">
-                ${escapeHtml(p.startup_url || "Edge 默认页")}
-                ${p.notes ? ` · ${escapeHtml(p.notes)}` : ""}
-                · <span class="mono">${escapeHtml(p.data_dir)}</span>
-              </div>
+              ${p.notes ? `<div class="list-sub">${escapeHtml(p.notes)}</div>` : ""}
             </div>
           </div>
           <div class="card-actions-right">
-            <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">启动</button>
-            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
+            <button class="btn btn-primary btn-sm" data-action="launch" data-id="${p.id}">${running ? "打开" : "启动"}</button>
+            <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex">登录 Codex</button>
             ${closeBtn}
-            <div class="card-tools-group">${renderUtilityIcons(p)}${renderManageIcons(p.id)}</div>
+            <div class="card-tools-group">${renderCardRightIcons(p)}</div>
           </div>
         </article>
       `;
@@ -940,34 +906,18 @@
       <article class="profile-card ${running ? "is-running" : ""} ${activeCodex ? "is-active-codex" : ""}" data-card-id="${p.id}">
         <div class="card-head">
           <div class="card-title-wrap">
-            <h3 class="card-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
-            <div class="card-notes" title="${escapeHtml(p.notes || "")}">${escapeHtml(p.notes || "暂无备注")}</div>
+            <div class="card-title-row">
+              <h3 class="card-title" title="${escapeHtml(p.name)}">${escapeHtml(p.name)}</h3>
+              ${planBadge}
+            </div>
+            ${p.notes ? `<div class="card-notes" title="${escapeHtml(p.notes)}">${escapeHtml(p.notes)}</div>` : ""}
           </div>
           ${statusBadgeHtml(rt)}
         </div>
 
-        <div class="card-tags">
-          ${activePill}
-          ${modeTag}
-          ${subExpiryTag}
-          ${syncTag}
-          ${noExtTag}
-          ${proxyTag}
-          ${dirBadge}
-        </div>
+        ${tagParts.length ? `<div class="card-tags">${tagParts.join("")}</div>` : ""}
 
         ${renderQuotaPanel(p)}
-
-        <div class="card-meta">
-          <div class="meta-row">
-            <span class="meta-label">网址</span>
-            <span class="meta-value" title="${escapeHtml(p.startup_url || "Edge 默认页")}">${escapeHtml(p.startup_url || "Edge 默认页")}</span>
-          </div>
-          <div class="meta-row">
-            <span class="meta-label">目录</span>
-            <span class="meta-value mono" title="${escapeHtml(p.data_dir)}">${escapeHtml(p.data_dir)}</span>
-          </div>
-        </div>
 
         <div class="card-actions">
           <div class="card-actions-primary">
@@ -978,86 +928,84 @@
             <button class="btn btn-codex btn-sm" data-action="codex-login" data-id="${p.id}" data-tip="用此隔离 Edge 登录 Codex（默认浏览器 OAuth，支持切换设备码）">登录 Codex</button>
             ${closeBtn}
           </div>
-          <div class="card-actions-tools">
-            <div class="card-tools-group">${renderUtilityIcons(p)}</div>
-            <div class="card-tools-group">${renderManageIcons(p.id)}</div>
-          </div>
+          <div class="card-tools-group">${renderCardRightIcons(p)}</div>
         </div>
       </article>
     `;
   }
 
-  function renderUtilityIcons(p) {
-    const id = p.id;
-    const totpBtn = p.has_totp
-      ? `<button class="btn btn-ghost btn-icon-sm ${p.totp_readable ? "btn-totp-ready" : "btn-totp-warn"}" data-action="totp" data-id="${id}" data-tip="${
-          p.totp_readable
-            ? `查看 2FA 验证码（${p.totp_storage === "plain" ? "便携明文" : "DPAPI 本机加密"}）`
-            : "2FA 密钥无法在本机解密（可能来自其他电脑），点击查看或编辑重填"
-        }">
-           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-             <circle cx="7.2" cy="10" r="3.4" />
-             <path d="M10.6 10h6.6M14.6 10v2.6M17.2 10v2.2" stroke-linecap="round" stroke-linejoin="round" />
-           </svg>
-         </button>`
-      : "";
-    const bindBtn = !p.is_active_codex && state.data?.codex_quota?.logged_in
-      ? `<button class="btn btn-ghost btn-icon-sm" data-action="bind-codex" data-id="${id}" data-tip="关联为当前生效 Codex 账号">
-           <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-             <path d="M10.8 3.2 5.2 10.6h4.4l-.4 6.2 5.6-7.4h-4.4l.4-6.2Z" stroke-linejoin="round" />
-           </svg>
-         </button>`
-      : "";
-    return `
-      ${totpBtn}
-      ${bindBtn}
-      <button class="btn btn-ghost btn-icon-sm" data-action="open-dir" data-id="${id}" data-tip="打开数据目录">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <path d="M2.8 6.2A1.8 1.8 0 0 1 4.6 4.4h3.5l1.7 1.8h5.6a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2Z" />
-        </svg>
-      </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="shortcut" data-id="${id}" data-tip="生成桌面快捷方式">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <path d="M11 4h5v5M16 4l-7.5 7.5" stroke-linecap="round" stroke-linejoin="round" />
-          <path d="M15 11.5v3.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5.3 5h3.2" stroke-linecap="round" />
-        </svg>
-      </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="copy-cmd" data-id="${id}" data-tip="复制启动命令">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <rect x="7" y="7" width="9.5" height="9.5" rx="2" />
-          <path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />
-        </svg>
-      </button>
-    `;
+  // ---- 卡片「更多操作」悬浮菜单 ----
+  function closeCardActionMenu() {
+    state.openMenuProfileId = "";
+    els.cardActionMenu.classList.add("hidden");
+    els.cardActionMenu.innerHTML = "";
   }
 
-  function renderManageIcons(id) {
-    return `
-      <button class="btn btn-ghost btn-icon-sm" data-action="edit" data-id="${id}" data-tip="编辑配置">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <path d="M13.6 3.7a1.8 1.8 0 0 1 2.55 2.55l-8.4 8.4-3.45.9.9-3.45 8.4-8.4Z" stroke-linejoin="round" />
-        </svg>
-      </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="duplicate" data-id="${id}" data-tip="复制一份配置（分配新目录）">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <rect x="4" y="4" width="8.5" height="8.5" rx="1.8" />
-          <path d="M10.5 16h3.7a1.8 1.8 0 0 0 1.8-1.8v-3.7M13.5 13.5v-3M12 12h3" stroke-linecap="round" />
-        </svg>
-      </button>
-      <button class="btn btn-ghost btn-icon-sm" data-action="delete" data-id="${id}" data-tip="删除配置">
-        <svg class="icon-sm" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
-          <path d="M4.5 6h11M8 6V4.5A1 1 0 0 1 9 3.5h2a1 1 0 0 1 1 1V6m-6.2 0 .6 9.2a1.5 1.5 0 0 0 1.5 1.3h4.2a1.5 1.5 0 0 0 1.5-1.3L14.2 6" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
-    `;
+  function openCardActionMenu(profileId, anchorEl) {
+    if (state.openMenuProfileId === profileId && !els.cardActionMenu.classList.contains("hidden")) {
+      closeCardActionMenu();
+      return;
+    }
+    const p = findProfile(profileId);
+    if (!p) return;
+    state.openMenuProfileId = profileId;
+
+    const showBind = !p.is_active_codex && Boolean(state.data?.codex_quota?.logged_in);
+    const items = [
+      { action: "edit", label: "编辑配置", icon: `<path d="M13.6 3.7a1.8 1.8 0 0 1 2.55 2.55l-8.4 8.4-3.45.9.9-3.45 8.4-8.4Z" stroke-linejoin="round" />` },
+      ...(showBind
+        ? [{ action: "bind-codex", label: "设为当前 Codex 账号", icon: `<path d="M10.8 3.2 5.2 10.6h4.4l-.4 6.2 5.6-7.4h-4.4l.4-6.2Z" stroke-linejoin="round" />` }]
+        : []),
+      { action: "open-dir", label: "打开数据目录", icon: `<path d="M2.8 6.2A1.8 1.8 0 0 1 4.6 4.4h3.5l1.7 1.8h5.6a1.8 1.8 0 0 1 1.8 1.8v6.2a1.8 1.8 0 0 1-1.8 1.8H4.6a1.8 1.8 0 0 1-1.8-1.8V6.2Z" />` },
+      { action: "shortcut", label: "生成桌面快捷方式", icon: `<path d="M11 4h5v5M16 4l-7.5 7.5" stroke-linecap="round" stroke-linejoin="round" /><path d="M15 11.5v3.2a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8V6.8A1.8 1.8 0 0 1 5.3 5h3.2" stroke-linecap="round" />` },
+      { action: "duplicate", label: "复制配置（新目录）", icon: `<rect x="4" y="4" width="8.5" height="8.5" rx="1.8" /><path d="M10.5 16h3.7a1.8 1.8 0 0 0 1.8-1.8v-3.7M13.5 13.5v-3M12 12h3" stroke-linecap="round" />` },
+      { action: "copy-cmd", label: "复制启动命令", icon: `<rect x="7" y="7" width="9.5" height="9.5" rx="2" /><path d="M13 7V5.3A1.8 1.8 0 0 0 11.2 3.5H5.3A1.8 1.8 0 0 0 3.5 5.3v5.9A1.8 1.8 0 0 0 5.3 13H7" />` },
+    ];
+
+    els.cardActionMenu.innerHTML =
+      items
+        .map(
+          (it) => `
+          <button type="button" class="popover-item" data-menu-action="${it.action}" data-id="${escapeHtml(p.id)}">
+            <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">${it.icon}</svg>
+            <span>${it.label}</span>
+          </button>`
+        )
+        .join("") +
+      `<div class="popover-divider"></div>
+       <button type="button" class="popover-item danger" data-menu-action="delete" data-id="${escapeHtml(p.id)}">
+         <svg class="icon-xs" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7">
+           <path d="M4.5 6h11M8 6V4.5A1 1 0 0 1 9 3.5h2a1 1 0 0 1 1 1V6m-6.2 0 .6 9.2a1.5 1.5 0 0 0 1.5 1.3h4.2a1.5 1.5 0 0 0 1.5-1.3L14.2 6" stroke-linecap="round" stroke-linejoin="round" />
+         </svg>
+         <span>删除配置</span>
+       </button>`;
+
+    els.cardActionMenu.classList.remove("hidden");
+    const rect = anchorEl.getBoundingClientRect();
+    const menuRect = els.cardActionMenu.getBoundingClientRect();
+    let left = rect.right - menuRect.width;
+    left = Math.max(10, Math.min(window.innerWidth - menuRect.width - 10, left));
+    let top = rect.bottom + 6;
+    if (top + menuRect.height > window.innerHeight - 10) {
+      top = Math.max(10, rect.top - menuRect.height - 6);
+    }
+    els.cardActionMenu.style.left = `${Math.round(left)}px`;
+    els.cardActionMenu.style.top = `${Math.round(top)}px`;
   }
 
   function renderCountsAndList() {
     const profiles = state.data?.profiles || [];
+    const proxyCount = profiles.filter((p) => Boolean(p.proxy)).length;
     els.countAll.textContent = String(profiles.length);
     els.countRunning.textContent = String(profiles.filter((p) => p.runtime?.running).length);
-    els.countApp.textContent = String(profiles.filter((p) => p.app_mode).length);
-    els.countProxy.textContent = String(profiles.filter((p) => Boolean(p.proxy)).length);
+    els.countProxy.textContent = String(proxyCount);
+    els.proxyFilterPill.classList.toggle("hidden", proxyCount === 0);
+    if (proxyCount === 0 && state.filter === "proxy") {
+      state.filter = "all";
+      for (const pill of els.filterPills.querySelectorAll(".pill")) {
+        pill.classList.toggle("active", pill.dataset.filter === "all");
+      }
+    }
 
     const filtered = getFilteredProfiles();
     if (filtered.length === 0) {
@@ -1614,9 +1562,25 @@
       els.fieldDataDir.value = suggested.data_dir || "";
     }
 
+    els.advancedOptionsGroup.open = false;
+    updateAdvancedSummaryBadge();
     els.profileModal.classList.remove("hidden");
     await updateCommandPreview();
     els.fieldName.focus();
+  }
+
+  function updateAdvancedSummaryBadge() {
+    const badges = [];
+    if (els.fieldProxy.value.trim()) badges.push("代理");
+    if (els.fieldAllowMsSync.checked) badges.push("微软同步");
+    if (els.fieldDisableExtensions.checked) badges.push("禁扩展");
+    if (els.fieldAppMode.checked) badges.push("--app");
+    if (badges.length) {
+      els.advancedSummaryBadge.textContent = badges.join(" · ");
+      els.advancedSummaryBadge.classList.remove("hidden");
+    } else {
+      els.advancedSummaryBadge.classList.add("hidden");
+    }
   }
 
   let totpPreviewDebounce = null;
@@ -1791,6 +1755,7 @@
   function openSettingsModal() {
     if (!state.data) return;
     const s = state.data.settings;
+    els.settingsVersionSubtitle.textContent = `EdgePod v${state.data.version} · 便携模式，所有配置保存在本地 JSON`;
     els.setRootDir.value = s.profiles_root;
     els.setEdgeExe.value = s.edge_exe || "";
     els.setCodexExe.value = s.codex_exe || "";
@@ -1854,6 +1819,10 @@
   }
 
   function closeAnyOpenModal() {
+    if (!els.cardActionMenu.classList.contains("hidden")) {
+      closeCardActionMenu();
+      return true;
+    }
     if (!els.totpModal.classList.contains("hidden")) {
       closeTotpModal();
       return true;
@@ -1877,17 +1846,10 @@
     els.addBtn.addEventListener("click", () => openProfileModal(null));
     els.emptyAddBtn.addEventListener("click", () => openProfileModal(null));
     els.settingsBtn.addEventListener("click", openSettingsModal);
-    els.totpQuickBtn.addEventListener("click", () => openTotpModal(""));
-    els.totpFloatBtn.addEventListener("click", async () => {
-      const res = await api().toggle_auto_totp_float();
-      if (res && res.state) {
-        state.data = res.state;
-        updateFloatToggleBtn();
-      }
-      showToast(res.message || "已更新浮窗伴随开关", res.ok ? "success" : "error", 3200);
+    els.openTotpToolFromSettingsBtn.addEventListener("click", () => {
+      closeModal("settingsModal");
+      openTotpModal("");
     });
-    els.refreshBtn.addEventListener("click", () => refreshStatuses(true));
-    els.themeBtn.addEventListener("click", cycleTheme);
 
     els.searchInput.addEventListener("input", () => {
       state.search = els.searchInput.value;
@@ -1930,8 +1892,33 @@
     els.profilesContainer.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
+      if (btn.dataset.action === "card-menu") {
+        e.stopPropagation();
+        openCardActionMenu(btn.dataset.id, btn);
+        return;
+      }
+      closeCardActionMenu();
       handleCardAction(btn.dataset.action, btn.dataset.id);
     });
+
+    els.cardActionMenu.addEventListener("click", (e) => {
+      const item = e.target.closest("[data-menu-action]");
+      if (!item) return;
+      const action = item.dataset.menuAction;
+      const id = item.dataset.id;
+      closeCardActionMenu();
+      handleCardAction(action, id);
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!els.cardActionMenu.classList.contains("hidden")) {
+        if (!els.cardActionMenu.contains(e.target) && !e.target.closest('[data-action="card-menu"]')) {
+          closeCardActionMenu();
+        }
+      }
+    });
+    window.addEventListener("resize", closeCardActionMenu);
+    document.addEventListener("scroll", closeCardActionMenu, true);
 
     els.profilesContainer.addEventListener("dblclick", (e) => {
       if (e.target.closest("button")) return;
@@ -1952,10 +1939,10 @@
     // 新建/编辑表单联动
     els.fieldName.addEventListener("input", onProfileNameInput);
     els.fieldUrl.addEventListener("input", schedulePreviewUpdate);
-    els.fieldAppMode.addEventListener("change", schedulePreviewUpdate);
-    els.fieldAllowMsSync.addEventListener("change", schedulePreviewUpdate);
-    els.fieldDisableExtensions.addEventListener("change", schedulePreviewUpdate);
-    els.fieldProxy.addEventListener("input", schedulePreviewUpdate);
+    els.fieldAppMode.addEventListener("change", () => { updateAdvancedSummaryBadge(); schedulePreviewUpdate(); });
+    els.fieldAllowMsSync.addEventListener("change", () => { updateAdvancedSummaryBadge(); schedulePreviewUpdate(); });
+    els.fieldDisableExtensions.addEventListener("change", () => { updateAdvancedSummaryBadge(); schedulePreviewUpdate(); });
+    els.fieldProxy.addEventListener("input", () => { updateAdvancedSummaryBadge(); schedulePreviewUpdate(); });
     els.fieldDataDir.addEventListener("input", () => {
       if (state.dirUnlocked) state.dirManuallyEdited = true;
       schedulePreviewUpdate();
