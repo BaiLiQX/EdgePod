@@ -4,6 +4,16 @@
 
 ---
 
+## [v1.2.9] - 2026-12-17
+
+### 修复与兼容性改进
+- **兼容 Codex 桌面端独立伴随版（非 MSIX）并按用户自动分流**：
+  - 优先探测当前用户的 `%LOCALAPPDATA%\Programs\OpenAI.Codex_Standalone`（支持 `app\ChatGPT.exe` / `app\Codex.exe` 与无黑窗启动器 `launch-codex.vbs`），未命中时 100% 回退至原有的微软商店 MSIX（`Get-AppxPackage OpenAI.Codex` + `shell:AppsFolder`）逻辑，多 Windows 用户共用同一份绿色便携程序可互不干扰。
+  - **独立版运行态识别与优雅重启**：保持当前登录会话隔离与 `WM_CLOSE` 优雅关闭机制，同时过滤排除内置 CLI 进程 `app\resources\codex.exe`，避免查额度或登录期间误判桌面端运行状态；重启/启动独立版时优先通过 `wscript.exe //B //NoLogo` 拉起 `launch-codex.vbs`（缺失时直接启动主程序）。
+  - **Codex CLI 兜底探测增强**：在未配置手动路径且 PATH 无原生 `codex.exe` 时，优先兜底使用独立伴随版内置的 `app\resources\codex.exe`，再回退至 MSIX 内置二进制与 npm 路径。
+
+---
+
 ## [v1.2.8] - 2026-12-17
 
 ### 新增

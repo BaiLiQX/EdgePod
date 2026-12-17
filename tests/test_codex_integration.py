@@ -11,14 +11,21 @@ import unittest
 from unittest import mock
 
 from edgepod.codex_integration import (
+    CodexDesktopStatus,
     CodexDeviceLoginManager,
     _find_bundled_msix_codex_exe,
+    _find_bundled_standalone_codex_exe,
+    _is_codex_desktop_image_path,
     _resolve_native_codex_from_npm_cmd,
     build_codex_subprocess_argv,
     decode_process_bytes,
+    discover_codex_desktop_install,
+    discover_codex_desktop_standalone,
     find_codex_cli,
     get_codex_desktop_status,
+    launch_codex_desktop,
     parse_device_auth_output,
+    restart_codex_desktop,
     strip_ansi,
 )
 from edgepod.codex_quota import query_codex_active_status, query_codex_login_status
@@ -286,6 +293,197 @@ class TestCodexIntegration(unittest.TestCase):
         if msix_exe is not None:
             self.assertTrue(msix_exe.lower().endswith(r"\app\resources\codex.exe"))
             self.assertTrue(os.path.isfile(msix_exe))
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 环境下运行")
+    def test_standalone_codex_desktop_discovery_and_image_path_matching(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 空目录不应误判为已安装
+            self.assertIsNone(discover_codex_desktop_standalone(tmp))
+
+            standalone_root = Path(tmp) / "Programs" / "OpenAI.Codex_Standalone"
+            app_dir = standalone_root / "app"
+            app_dir.mkdir(parents=True, exist_ok=True)
+            # 缺少 ChatGPT.exe / Codex.exe 时仍返回 None
+            self.assertIsNone(discover_codex_desktop_standalone(tmp))
+
+            # 兼容 Codex.exe
+            codex_gui = app_dir / "Codex.exe"
+            codex_gui.write_bytes(b"gui")
+            found_codex = discover_codex_desktop_standalone(tmp)
+            self.assertIsNotNone(found_codex)
+            assert found_codex is not None
+            self.assertEqual(found_codex.mode, "standalone")
+            self.assertEqual(found_codex.exe_path, os.path.normpath(str(codex_gui)))
+            self.assertEqual(found_codex.launcher_vbs, "")
+
+            # 存在 ChatGPT.exe 与 launch-codex.vbs 时优先匹配
+            chatgpt_gui = app_dir / "ChatGPT.exe"
+            chatgpt_gui.write_bytes(b"gui")
+            vbs_path = standalone_root / "launch-codex.vbs"
+            vbs_path.write_text("' launcher", encoding="utf-8")
+            found = discover_codex_desktop_standalone(tmp)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found.exe_path, os.path.normpath(str(chatgpt_gui)))
+            self.assertEqual(found.launcher_vbs, os.path.normpath(str(vbs_path)))
+
+            # 独立版存在时 discover_codex_desktop_install 优先命中且不触发 MSIX 查询
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False), mock.patch(
+                "edgepod.codex_integration.discover_codex_desktop_aumid",
+                side_effect=AssertionError("独立版存在时不应触发 MSIX 查询"),
+            ):
+                inst = discover_codex_desktop_install()
+                self.assertEqual(inst.mode, "standalone")
+                self.assertTrue(inst.installed)
+
+            # 独立版不存在时自动回退 MSIX 探测
+            with tempfile.TemporaryDirectory() as empty_tmp:
+                with mock.patch.dict(os.environ, {"LOCALAPPDATA": empty_tmp}, clear=False), mock.patch(
+                    "edgepod.codex_integration.discover_codex_desktop_aumid",
+                    return_value="OpenAI.Codex_2p2nqsd0c76g0!App",
+                ):
+                    inst_msix = discover_codex_desktop_install()
+                    self.assertEqual(inst_msix.mode, "msix")
+                    self.assertEqual(inst_msix.aumid, "OpenAI.Codex_2p2nqsd0c76g0!App")
+
+        # 进程路径匹配：独立版 & MSIX 均识别，且排除内置 CLI（app\resources\codex.exe）和无关程序
+        self.assertTrue(
+            _is_codex_desktop_image_path(
+                r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone\app\ChatGPT.exe",
+                standalone_dir=r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone",
+            )
+        )
+        self.assertTrue(
+            _is_codex_desktop_image_path(
+                r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone\app\Codex.exe",
+                standalone_dir=r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone",
+            )
+        )
+        self.assertTrue(
+            _is_codex_desktop_image_path(
+                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.310.0.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe"
+            )
+        )
+        self.assertFalse(
+            _is_codex_desktop_image_path(
+                r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone\app\resources\codex.exe",
+                standalone_dir=r"C:\Users\BaiLiQX\AppData\Local\Programs\OpenAI.Codex_Standalone",
+            )
+        )
+        self.assertFalse(
+            _is_codex_desktop_image_path(
+                r"C:\Program Files\WindowsApps\OpenAI.Codex_26.310.0.0_x64__2p2nqsd0c76g0\app\resources\codex.exe"
+            )
+        )
+        self.assertFalse(_is_codex_desktop_image_path(r"C:\Program Files\OtherApp\ChatGPT.exe"))
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 环境下运行")
+    def test_launch_and_restart_codex_desktop_standalone_vs_msix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            standalone_root = Path(tmp) / "Programs" / "OpenAI.Codex_Standalone"
+            app_dir = standalone_root / "app"
+            app_dir.mkdir(parents=True, exist_ok=True)
+            chatgpt_exe = app_dir / "ChatGPT.exe"
+            chatgpt_exe.write_bytes(b"gui")
+            vbs_path = standalone_root / "launch-codex.vbs"
+            vbs_path.write_text("' vbs", encoding="utf-8")
+
+            # 1) 独立版带 launch-codex.vbs 时走 wscript.exe //B //NoLogo
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False), mock.patch(
+                "edgepod.codex_integration._resolve_wscript_exe",
+                return_value=r"C:\Windows\System32\wscript.exe",
+            ), mock.patch("subprocess.Popen") as popen_mock:
+                ok, _msg = launch_codex_desktop()
+                self.assertTrue(ok)
+                popen_mock.assert_called_once_with(
+                    [
+                        r"C:\Windows\System32\wscript.exe",
+                        "//B",
+                        "//NoLogo",
+                        os.path.normpath(str(vbs_path)),
+                    ],
+                    cwd=os.path.normpath(str(standalone_root)),
+                    close_fds=True,
+                )
+
+            # 2) 无 launch-codex.vbs 时直接启动 app\ChatGPT.exe
+            vbs_path.unlink()
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False), mock.patch(
+                "subprocess.Popen"
+            ) as popen_mock:
+                ok, _msg = launch_codex_desktop()
+                self.assertTrue(ok)
+                popen_mock.assert_called_once_with(
+                    [os.path.normpath(str(chatgpt_exe))],
+                    cwd=os.path.normpath(str(app_dir)),
+                    close_fds=True,
+                )
+
+            # 3) restart_codex_desktop 在独立版运行态下执行 WM_CLOSE 等待退出后重新拉起
+            status_seq = [
+                CodexDesktopStatus(installed=True, running=True, gui_pids=[1234], window_count=1, mode="standalone"),
+                CodexDesktopStatus(installed=True, running=False, mode="standalone"),
+            ]
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": tmp}, clear=False), mock.patch(
+                "edgepod.codex_integration.get_codex_desktop_status",
+                side_effect=status_seq,
+            ), mock.patch(
+                "edgepod.codex_integration.graceful_close_codex_desktop",
+                return_value=("close_sent", 1, "已发送正常关闭请求"),
+            ) as close_mock, mock.patch("subprocess.Popen") as popen_mock, mock.patch("time.sleep"):
+                res = restart_codex_desktop(wait_timeout=3.0)
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["status"], "restarted")
+                close_mock.assert_called_once()
+                popen_mock.assert_called_once_with(
+                    [os.path.normpath(str(chatgpt_exe))],
+                    cwd=os.path.normpath(str(app_dir)),
+                    close_fds=True,
+                )
+
+        # 4) 无独立版时（如 OpticUsers）保持原有 MSIX shell:AppsFolder 启动逻辑
+        with tempfile.TemporaryDirectory() as empty_tmp:
+            with mock.patch.dict(os.environ, {"LOCALAPPDATA": empty_tmp}, clear=False), mock.patch(
+                "edgepod.codex_integration.discover_codex_desktop_aumid",
+                return_value="OpenAI.Codex_2p2nqsd0c76g0!App",
+            ), mock.patch("subprocess.Popen") as popen_mock:
+                ok, _msg = launch_codex_desktop()
+                self.assertTrue(ok)
+                popen_mock.assert_called_once_with(
+                    ["explorer.exe", r"shell:AppsFolder\OpenAI.Codex_2p2nqsd0c76g0!App"],
+                    close_fds=True,
+                )
+
+    @unittest.skipUnless(os.name == "nt", "仅在 Windows 环境下运行")
+    def test_find_codex_cli_standalone_companion_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cli_path = (
+                Path(tmp)
+                / "Programs"
+                / "OpenAI.Codex_Standalone"
+                / "app"
+                / "resources"
+                / "codex.exe"
+            )
+            cli_path.parent.mkdir(parents=True, exist_ok=True)
+            cli_path.write_bytes(b"\x00" * 1_100_000)
+
+            self.assertEqual(
+                _find_bundled_standalone_codex_exe(tmp),
+                os.path.normpath(str(cli_path)),
+            )
+
+            with mock.patch("shutil.which", return_value=None), mock.patch.dict(
+                os.environ, {"LOCALAPPDATA": tmp, "APPDATA": tmp}, clear=False
+            ), mock.patch(
+                "edgepod.codex_integration.Path.home",
+                return_value=Path(tmp) / "fake_home",
+            ), mock.patch(
+                "edgepod.codex_integration._find_bundled_msix_codex_exe",
+                return_value=None,
+            ):
+                found = find_codex_cli("")
+                self.assertEqual(found, os.path.normpath(str(cli_path)))
 
 
 if __name__ == "__main__":

@@ -42,10 +42,28 @@ _cached_aumid_lock = threading.Lock()
 _cached_aumid: str | None = None
 _cached_desktop_install_dir: str = ""
 
+STANDALONE_CODEX_DIR_NAME = "OpenAI.Codex_Standalone"
+STANDALONE_CODEX_LAUNCHER_VBS = "launch-codex.vbs"
+
+
+@dataclass
+class CodexDesktopInstall:
+    """探测到的当前用户 Codex 桌面端安装信息（独立伴随版或 MSIX 商店版）。"""
+
+    mode: str = ""  # "" | "standalone" | "msix"
+    install_dir: str = ""
+    exe_path: str = ""
+    launcher_vbs: str = ""
+    aumid: str = ""
+
+    @property
+    def installed(self) -> bool:
+        return bool(self.mode)
+
 
 @dataclass
 class CodexDesktopStatus:
-    """Codex 桌面端 App（OpenAI.Codex）运行态。"""
+    """Codex 桌面端 App（OpenAI.Codex 独立伴随版或 MSIX）运行态。"""
 
     installed: bool = False
     running: bool = False
@@ -53,6 +71,7 @@ class CodexDesktopStatus:
     all_app_pids: list[int] = field(default_factory=list)
     window_count: int = 0
     aumid: str = ""
+    mode: str = ""  # "" | "standalone" | "msix"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -61,6 +80,7 @@ class CodexDesktopStatus:
             "gui_pids": list(self.gui_pids),
             "window_count": self.window_count,
             "aumid": self.aumid,
+            "mode": self.mode,
         }
 
 
@@ -245,6 +265,62 @@ def _resolve_native_codex_from_npm_cmd(cmd_path: str) -> str | None:
     return None
 
 
+def discover_codex_desktop_standalone(
+    local_app_data: str | None = None,
+) -> CodexDesktopInstall | None:
+    """探测当前用户目录内的 Codex 桌面端独立伴随版（%LOCALAPPDATA%\\Programs\\OpenAI.Codex_Standalone）。"""
+    if os.name != "nt":  # pragma: no cover
+        return None
+    raw_local = os.environ.get("LOCALAPPDATA", "") if local_app_data is None else local_app_data
+    local_app = (raw_local or "").strip()
+    if not local_app:
+        return None
+
+    root = Path(local_app) / "Programs" / STANDALONE_CODEX_DIR_NAME
+    app_dir = root / "app"
+    exe_path: Path | None = None
+    for exe_name in ("ChatGPT.exe", "Codex.exe"):
+        cand = app_dir / exe_name
+        if cand.is_file():
+            exe_path = cand
+            break
+    if exe_path is None:
+        return None
+
+    vbs_path = root / STANDALONE_CODEX_LAUNCHER_VBS
+    return CodexDesktopInstall(
+        mode="standalone",
+        install_dir=os.path.normpath(str(root)),
+        exe_path=os.path.normpath(str(exe_path)),
+        launcher_vbs=os.path.normpath(str(vbs_path)) if vbs_path.is_file() else "",
+        aumid="",
+    )
+
+
+def _find_bundled_standalone_codex_exe(local_app_data: str | None = None) -> str | None:
+    """从当前用户 Codex 桌面端独立伴随版中定位内置原生 app\\resources\\codex.exe（零 Node 依赖）。"""
+    if os.name != "nt":  # pragma: no cover
+        return None
+    raw_local = os.environ.get("LOCALAPPDATA", "") if local_app_data is None else local_app_data
+    local_app = (raw_local or "").strip()
+    if not local_app:
+        return None
+    cand = (
+        Path(local_app)
+        / "Programs"
+        / STANDALONE_CODEX_DIR_NAME
+        / "app"
+        / "resources"
+        / "codex.exe"
+    )
+    try:
+        if cand.is_file() and cand.stat().st_size > 1_000_000:
+            return os.path.normpath(str(cand))
+    except OSError:
+        pass
+    return None
+
+
 def _find_bundled_msix_codex_exe() -> str | None:
     """从已安装的 OpenAI.Codex 桌面端 MSIX 包中定位内置原生 resources\\codex.exe（零 Node 依赖）。"""
     if os.name != "nt":
@@ -285,7 +361,10 @@ def find_codex_cli(configured_path: str = "") -> str | None:
         if _is_runnable_codex_path(str(path)):
             return os.path.normpath(str(path))
 
-    # 3. 检查已安装的 OpenAI.Codex 桌面端内置原生 resources\codex.exe（无需 node，跨用户稳定）
+    # 3. 检查当前用户已安装的 OpenAI.Codex 桌面端内置原生 resources\codex.exe（独立伴随版优先，回退 MSIX）
+    standalone_codex = _find_bundled_standalone_codex_exe()
+    if standalone_codex:
+        return standalone_codex
     msix_codex = _find_bundled_msix_codex_exe()
     if msix_codex:
         return msix_codex
@@ -423,11 +502,57 @@ def discover_codex_desktop_aumid(*, force_refresh: bool = False) -> str:
     return aumid
 
 
+def discover_codex_desktop_install(*, force_refresh: bool = False) -> CodexDesktopInstall:
+    """按当前用户自动分流探测 Codex 桌面端：优先独立伴随版，缺失时回退 MSIX 商店版。"""
+    standalone = discover_codex_desktop_standalone()
+    if standalone is not None:
+        return standalone
+
+    aumid = discover_codex_desktop_aumid(force_refresh=force_refresh)
+    if aumid:
+        with _cached_aumid_lock:
+            install_dir = _cached_desktop_install_dir
+        return CodexDesktopInstall(
+            mode="msix",
+            install_dir=install_dir,
+            aumid=aumid,
+        )
+    return CodexDesktopInstall()
+
+
+def _is_codex_desktop_image_path(img_path: str, *, standalone_dir: str = "") -> bool:
+    """判断进程可执行文件路径是否属于 Codex 桌面端主程序（兼容独立伴随版与 MSIX，排除内置 CLI）。"""
+    norm = (img_path or "").strip().replace("/", "\\").lower()
+    if not norm:
+        return False
+    if not (norm.endswith("\\chatgpt.exe") or norm.endswith("\\codex.exe")):
+        return False
+    # 排除 app\resources\codex.exe 内置 CLI 子进程，避免被误判为桌面端 GUI 进程
+    if norm.endswith("\\resources\\codex.exe"):
+        return False
+    if standalone_dir:
+        prefix = standalone_dir.strip().replace("/", "\\").rstrip("\\").lower() + "\\"
+        if norm.startswith(prefix):
+            return True
+    return "\\openai.codex_" in norm
+
+
 def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopStatus:
-    """检测本机 Codex 桌面端 App（OpenAI.Codex）是否已安装及是否正在运行。"""
-    aumid = discover_codex_desktop_aumid() if check_installed else (_cached_aumid or "")
+    """检测本机 Codex 桌面端 App（优先独立伴随版，回退 MSIX）是否已安装及是否正在运行。"""
+    standalone = discover_codex_desktop_standalone()
+    if standalone is not None:
+        installed = True
+        mode = "standalone"
+        aumid = ""
+        standalone_dir = standalone.install_dir
+    else:
+        aumid = discover_codex_desktop_aumid() if check_installed else (_cached_aumid or "")
+        installed = bool(aumid)
+        mode = "msix" if aumid else ""
+        standalone_dir = ""
+
     if os.name != "nt":  # pragma: no cover
-        return CodexDesktopStatus(installed=bool(aumid), aumid=aumid)
+        return CodexDesktopStatus(installed=installed, aumid=aumid, mode=mode)
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
@@ -441,7 +566,7 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
 
     snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if snapshot == INVALID_HANDLE_VALUE:
-        return CodexDesktopStatus(installed=bool(aumid), aumid=aumid)
+        return CodexDesktopStatus(installed=installed, aumid=aumid, mode=mode)
 
     my_session = get_current_session_id()
     app_pids: list[int] = []
@@ -451,7 +576,7 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
         ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
         while ok:
             exe_name = entry.szExeFile.lower()
-            # OpenAI.Codex 桌面端主程序为 app\ChatGPT.exe（兼容未来更名为 Codex.exe）
+            # OpenAI.Codex 桌面端主程序为 app\ChatGPT.exe（兼容 app\Codex.exe）
             if exe_name in ("chatgpt.exe", "codex.exe"):
                 pid = int(entry.th32ProcessID)
                 if my_session is not None:
@@ -459,17 +584,15 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
                     if proc_sid is not None and proc_sid != my_session:
                         ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
                         continue
-                img_path = _query_process_image_path(pid).lower()
-                if "\\openai.codex_" in img_path and (
-                    img_path.endswith("\\chatgpt.exe") or img_path.endswith("\\codex.exe")
-                ):
+                img_path = _query_process_image_path(pid)
+                if _is_codex_desktop_image_path(img_path, standalone_dir=standalone_dir):
                     app_pids.append(pid)
             ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
 
     if not app_pids:
-        return CodexDesktopStatus(installed=bool(aumid), running=False, aumid=aumid)
+        return CodexDesktopStatus(installed=installed, running=False, aumid=aumid, mode=mode)
 
     windows_by_pid = _find_visible_top_level_windows(set(app_pids))
     gui_pids = [pid for pid in app_pids if windows_by_pid.get(pid)]
@@ -482,11 +605,41 @@ def get_codex_desktop_status(*, check_installed: bool = True) -> CodexDesktopSta
         all_app_pids=app_pids,
         window_count=win_count,
         aumid=aumid,
+        mode=mode,
     )
 
 
+def _resolve_wscript_exe() -> str:
+    found = shutil.which("wscript.exe")
+    if found:
+        return found
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(sys_root, "System32", "wscript.exe")
+
+
 def launch_codex_desktop(aumid: str = "") -> tuple[bool, str]:
-    """通过 Windows AppsFolder AUMID 启动 Codex 桌面端 App。"""
+    """启动 Codex 桌面端：当前用户存在独立伴随版时优先走 VBS/主程序，否则走 MSIX AppsFolder。"""
+    # 若未显式指定 MSIX AUMID，优先使用当前用户的独立伴随版
+    if not aumid:
+        standalone = discover_codex_desktop_standalone()
+        if standalone is not None:
+            try:
+                if standalone.launcher_vbs:
+                    subprocess.Popen(
+                        [_resolve_wscript_exe(), "//B", "//NoLogo", standalone.launcher_vbs],
+                        cwd=standalone.install_dir,
+                        close_fds=True,
+                    )
+                else:
+                    subprocess.Popen(
+                        [standalone.exe_path],
+                        cwd=str(Path(standalone.exe_path).parent),
+                        close_fds=True,
+                    )
+                return True, "已启动 Codex 桌面端 App。"
+            except Exception as exc:
+                return False, f"启动 Codex 桌面端失败：{exc}"
+
     target_aumid = aumid or discover_codex_desktop_aumid(force_refresh=True)
     if not target_aumid:
         return False, "未检测到已安装的 Codex 桌面端 App（OpenAI.Codex）。"
